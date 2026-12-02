@@ -1,0 +1,26 @@
+/* Preserve the native webview bridge while keeping live LAN login/session data
+ * out of persistent browser CacheStorage. Saved credentials remain native
+ * keyring/configuration state hydrated by the page's server adapter. */
+(function () {
+  'use strict';
+  const open = caches.open.bind(caches), sessions = new Map();
+  caches.open = function (name) {
+    if (name !== 'wxwv-lan') return open(name);
+    return Promise.resolve({
+      async match(key) { return sessions.get(String(key))?.clone(); },
+      async put(key, response) { sessions.set(String(key), response.clone()); },
+      async delete(key) { return sessions.delete(String(key)); },
+    });
+  };
+})();
+// Native web pages contain origin-root resource URLs. Redirect those requests
+// through the same reverse-proxy prefix as the controlling webview worker.
+const prefix = self.location.pathname.slice(0, self.location.pathname.lastIndexOf('/orca/'));
+if (prefix) self.addEventListener('fetch', event => {
+  const url = new URL(event.request.url);
+  if (url.origin === self.location.origin && url.pathname.startsWith('/orca/')) {
+    event.stopImmediatePropagation();
+    event.respondWith(fetch(new Request(url.origin + prefix + url.pathname + url.search, event.request)));
+  }
+});
+importScripts('./pristine-wxwebview-sw.js');

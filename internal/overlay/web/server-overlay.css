@@ -1,0 +1,13 @@
+#server-workspace { position:fixed; right:8px; top:4px; z-index:2147483647; max-width:440px; display:flex; gap:8px; align-items:center; padding:5px 9px; border:1px solid #d5dadf; border-radius:5px; background:#fff; color:#34434e; font:12px system-ui,sans-serif; box-shadow:0 1px 5px #0002; }
+#server-workspace[data-state=error] { background:#fff1ef; border-color:#c83c34; color:#8c241d; }
+#server-workspace[data-state=pending] { background:#fffbea; }
+#server-workspace button, [data-server-control] button { cursor:pointer; padding:5px 10px; }
+[data-server-control] { font:14px system-ui,sans-serif; }
+[data-server-control] { width:min(660px,85vw); max-height:75vh; border:1px solid #8a969d; border-radius:8px; padding:24px; color:#26343e; }
+[data-server-control]::backdrop { background:#0006; }
+[data-server-control] h2 { margin:0 0 8px; font-size:20px; }
+.server-file-hint { color:#576875; }
+.server-file-list { max-height:45vh; overflow:auto; min-height:80px; }
+.server-file-list label { display:grid; grid-template-columns:24px 1fr; gap:4px 8px; padding:10px 4px; border-bottom:1px solid #e4e9ec; }
+.server-file-list small { grid-column:2; color:#627583; }
+[data-server-control] footer { display:flex; justify-content:flex-end; gap:8px; margin-top:20px; }

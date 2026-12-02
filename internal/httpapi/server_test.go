@@ -236,3 +236,27 @@ func TestMultipartTailCannotBypassBodyLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestConfigRejectsNonObjectWithoutDeletingState(t *testing.T) {
+	h, s := setup(t, 4096)
+	_, err := s.ReplaceConfig(store.Snapshot{Storage: map[string]string{"keep": "state"}}, s.Config().ETag())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := s.Config()
+	for _, body := range []string{"null", " \n null \t", "[]", `"text"`, "17", "true"} {
+		result := request(h, "PUT", "/api/v1/config", strings.NewReader(body), map[string]string{"If-Match": before.ETag()})
+		if result.Code != 400 {
+			t.Fatalf("non-object %q returned %d", body, result.Code)
+		}
+		assertError(t, result, "invalid_path")
+		if after := s.Config(); after.Revision != before.Revision || after.Storage["keep"] != "state" {
+			t.Fatal("invalid body changed snapshot", after)
+		}
+	}
+	// Omission inside an explicit object still deletes the old collections.
+	result := request(h, "PUT", "/api/v1/config", strings.NewReader(`{}`), map[string]string{"If-Match": before.ETag()})
+	if result.Code != 200 || len(s.Config().Storage) != 0 {
+		t.Fatal(result, s.Config())
+	}
+}

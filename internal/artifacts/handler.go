@@ -131,16 +131,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != obj.Size {
+		http.Error(w, "Artifact unavailable", 500)
+		return
+	}
 	contentType := mimeType(obj.Path)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("ETag", `"sha256-`+obj.SHA256+`"`)
 	if strings.HasPrefix(p, Entry) && !strings.HasPrefix(contentType, "text/html") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	}
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != obj.Size {
-		http.Error(w, "Artifact unavailable", 500)
-		return
 	}
 	http.ServeContent(w, r, path.Base(obj.Path), info.ModTime(), f)
 }

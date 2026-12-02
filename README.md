@@ -126,7 +126,9 @@ All content stays opaque. No deletes or conversion of user file bytes occur.
   `.local/share/keyrings/`, including presets, backups and keyring state.
 - `PUT /api/v1/config`: JSON `{"files":[...],"storage":{...},"fileBindings":{...}}`,
   with `If-Match` containing the exact prior quoted ETag. Atomically replaces the
-  whole snapshot; omitted collections become empty. `storage` maps strings to
+  whole snapshot; the body must be a JSON object (including `{}`), and omitted
+  collections become empty. Non-object bodies such as `null` are rejected.
+  `storage` maps strings to
   strings. `fileBindings` maps paths under `Uploads/`, `Downloads/`, `Projects/`,
   `Boolean3d/`, or `Links/` to existing canonical file IDs. Returns `200`, a new
   ETag, and `{"revision":"config-1"}` after persistence. Stale or missing ETag:
@@ -159,7 +161,10 @@ Use a local filesystem that supports atomic rename and `fsync`; one process hold
 an exclusive lock for each data directory. Immutable content blobs are written
 and fsynced first. A single manifest records configuration and file metadata;
 replacement uses file fsync, atomic rename, and directory fsync before returning
-success. Thus readers see the entire committed change, and restart restores the
+success. Upload bodies stream into private pending files outside the workspace
+mutex; readers and other devices remain usable while an upload stalls. Content
+replacement rechecks its ETag under the commit lock after staging, and discards
+conflicting pending bytes without publishing them. Thus readers see the entire committed change, and restart restores the
 same state. Filesystem failures return errors. Unreferenced blobs from an aborted
 batch may remain; they are not visible through the API. No automatic garbage
 collection is performed. Back up `manifest.json` and `blobs/` together while the

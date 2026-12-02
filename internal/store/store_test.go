@@ -88,7 +88,8 @@ func TestDurableSnapshotsAndFiles(t *testing.T) {
 }
 
 func TestValidationAndAtomicBatch(t *testing.T) {
-	s := openTest(t, t.TempDir())
+	dir := t.TempDir()
+	s := openTest(t, dir)
 	for _, path := range []string{"/etc/passwd", "../escape", ".OrcaSlicer/../escape", ".OrcaSlicer//a", ".OrcaSlicer/a\\b", "Uploads/model.stl", ".config/a\x00b", ".config/a\nb"} {
 		_, err := s.ReplaceConfig(Snapshot{Files: []ConfigFile{{Path: path, Mode: 420}}}, s.Config().ETag())
 		if !errors.Is(err, ErrInvalidPath) {
@@ -117,6 +118,7 @@ func TestValidationAndAtomicBatch(t *testing.T) {
 	if err == nil || len(s.Files("")) != 0 {
 		t.Fatal(err, s.Files(""))
 	}
+	assertNoPending(t, dir)
 }
 
 type brokenReader struct{}
@@ -234,5 +236,168 @@ func TestFileBindingsRejectFileDirectoryCollisions(t *testing.T) {
 	s = openTest(t, dir)
 	if len(s.Config().FileBindings) != 0 {
 		t.Fatal("invalid bindings survived restart")
+	}
+}
+
+type gatedReader struct {
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+	content io.Reader
+}
+
+func (r *gatedReader) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.entered); <-r.release })
+	return r.content.Read(p)
+}
+
+func TestStalledStreamsLeaveWorkspaceReadable(t *testing.T) {
+	for _, operation := range []string{"add", "replace"} {
+		t.Run(operation, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTest(t, dir)
+			initial, err := s.Add([]Upload{{Name: "part.stl", Reader: strings.NewReader("original")}}, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entered := make(chan struct{})
+			release := make(chan struct{})
+			done := make(chan error, 1)
+			finished := make(chan struct{})
+			t.Cleanup(func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+				<-finished
+			})
+			reader := &gatedReader{entered: entered, release: release, content: strings.NewReader("complete")}
+			go func() {
+				defer close(finished)
+				var err error
+				if operation == "replace" {
+					_, err = s.ReplaceContent(initial[0].ID, reader, initial[0].ETag(), 100)
+				} else {
+					_, err = s.Add([]Upload{{Name: "other.stl", Reader: reader}}, 100)
+				}
+				done <- err
+			}()
+			<-entered // The body read has begun and cannot finish until explicitly released.
+			// Probe the known guard before calling readers: a broken implementation must
+			// fail deterministically rather than deadlocking the test or using a timeout.
+			if !s.mu.TryLock() {
+				close(release)
+				<-done
+				t.Fatal("workspace mutex held while stream is stalled")
+			}
+			s.mu.Unlock()
+			snapshot := s.Config()
+			if len(s.Files("")) != 1 {
+				t.Fatal("partial upload visible")
+			}
+			content, _, err := s.Content(initial[0].ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(content)
+			content.Close()
+			if string(body) != "original" {
+				t.Fatal(string(body))
+			}
+			if _, err = s.ReplaceConfig(Snapshot{Storage: map[string]string{"during-upload": "saved"}}, snapshot.ETag()); err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			if s.Config().Storage["during-upload"] != "saved" {
+				t.Fatal("stream commit overwrote concurrent config change")
+			}
+			assertNoPending(t, dir)
+		})
+	}
+}
+
+func TestContentETagIsRecheckedAfterStagedUpload(t *testing.T) {
+	dir := t.TempDir()
+	s := openTest(t, dir)
+	initial, err := s.Add([]Upload{{Name: "part.stl", Reader: strings.NewReader("original")}}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-finished
+	})
+	reader := &gatedReader{entered: entered, release: release, content: strings.NewReader("loser")}
+	go func() {
+		defer close(finished)
+		_, err := s.ReplaceContent(initial[0].ID, reader, initial[0].ETag(), 100)
+		done <- err
+	}()
+	<-entered
+	if !s.mu.TryLock() {
+		close(release)
+		<-done
+		t.Fatal("workspace mutex held while stream is stalled")
+	}
+	s.mu.Unlock()
+	winner, err := s.ReplaceContent(initial[0].ID, strings.NewReader("winner"), initial[0].ETag(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; !errors.Is(err, ErrConflict) {
+		t.Fatalf("staged stale write: %v", err)
+	}
+	content, meta, err := s.Content(initial[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(content)
+	content.Close()
+	if string(body) != "winner" || meta.ETag() != winner.ETag() {
+		t.Fatal(string(body), meta)
+	}
+	assertNoPending(t, dir)
+	entries, err := os.ReadDir(filepath.Join(dir, "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("losing upload published a blob: %d", len(entries))
+	}
+	s.Close()
+	s = openTest(t, dir)
+	content, _, err = s.Content(initial[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(content)
+	content.Close()
+	if string(body) != "winner" {
+		t.Fatal(string(body))
+	}
+}
+func assertNoPending(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "pending-") {
+			t.Fatal("pending upload left behind:", entry.Name())
+		}
 	}
 }

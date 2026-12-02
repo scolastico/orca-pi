@@ -125,3 +125,41 @@ func TestRejectsIncompleteCorruptAndEscapingArtifacts(t *testing.T) {
 		t.Fatal("accepted escaping lock")
 	}
 }
+
+func TestArtifactErrorsNeverRetainImmutableCacheOrETag(t *testing.T) {
+	for _, kind := range []string{"changed-size", "missing", "directory"} {
+		t.Run(kind, func(t *testing.T) {
+			dir, lock := fixture(t)
+			h, err := Open(dir, lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			target := filepath.Join(dir, "orca/2.3.2-oto34s4/orcaslicer.wasm")
+			if err := os.Rename(target, target+".original"); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "changed-size":
+				if err := os.WriteFile(target, []byte("short"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := os.Mkdir(target, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, httptest.NewRequest("GET", Entry+"orcaslicer.wasm", nil))
+			if response.Code != 500 {
+				t.Fatal(response)
+			}
+			if cache := response.Header().Get("Cache-Control"); cache != "no-cache" && cache != "no-store" {
+				t.Fatalf("cached error: %v", response.Header())
+			}
+			if response.Header().Get("ETag") != "" {
+				t.Fatal("artifact ETag on error", response.Header())
+			}
+		})
+	}
+}

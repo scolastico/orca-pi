@@ -56,11 +56,15 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		case "PUT":
 			limit := min(ConfigLimit, s.maxBytes)
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
-			var snapshot store.Snapshot
+			var snapshot *store.Snapshot
 			decoder := json.NewDecoder(r.Body)
 			decoder.DisallowUnknownFields()
 			if err := decoder.Decode(&snapshot); err != nil {
 				writeError(w, decodeError(err))
+				return
+			}
+			if snapshot == nil {
+				writeError(w, store.ErrInvalidPath)
 				return
 			}
 			var extra any
@@ -71,7 +75,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 				writeError(w, decodeError(err))
 				return
 			}
-			revision, err := s.store.ReplaceConfig(snapshot, r.Header.Get("If-Match"))
+			revision, err := s.store.ReplaceConfig(*snapshot, r.Header.Get("If-Match"))
 			if err != nil {
 				writeError(w, err)
 				return

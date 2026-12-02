@@ -25,11 +25,12 @@ type state struct {
 	Files    map[string]File `json:"files"`
 }
 type Store struct {
-	mu     sync.Mutex
-	root   *os.Root
-	lock   *os.File
-	state  state
-	closed bool
+	lifecycle sync.RWMutex // Keeps the data root open while uploads are staged.
+	mu        sync.Mutex
+	root      *os.Root
+	lock      *os.File
+	state     state
+	closed    bool
 }
 
 // Open obtains an exclusive process lock. Use a private, local filesystem with
@@ -109,6 +110,8 @@ func Open(directory string) (*Store, error) {
 	return s, nil
 }
 func (s *Store) Close() error {
+	s.lifecycle.Lock()
+	defer s.lifecycle.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -198,9 +201,12 @@ func randomID() (string, error) {
 	return hex.EncodeToString(id[:]), nil
 }
 func (s *Store) Add(uploads []Upload, maxBytes int64) ([]File, error) {
+	s.lifecycle.RLock()
+	defer s.lifecycle.RUnlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed {
+	closed := s.closed
+	s.mu.Unlock()
+	if closed {
 		return nil, os.ErrClosed
 	}
 	if len(uploads) == 0 {
@@ -211,22 +217,45 @@ func (s *Store) Add(uploads []Upload, maxBytes int64) ([]File, error) {
 			return nil, ErrInvalidPath
 		}
 	}
+	staged := make([]pendingBlob, 0, len(uploads))
+	defer func() {
+		for _, blob := range staged {
+			s.removePending(blob.path)
+		}
+	}()
+	remaining := maxBytes
+	for _, upload := range uploads {
+		blob, err := s.stageBlob(upload.Reader, remaining)
+		if err != nil {
+			return nil, err
+		}
+		staged = append(staged, blob)
+		remaining -= blob.size
+	}
+	// No request-body reads occur under the workspace mutex. Commit against the
+	// latest state so a configuration change during an upload is preserved.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := s.state
 	next.Files = clone(s.state.Files)
 	result := make([]File, 0, len(uploads))
-	remaining := maxBytes
-	for _, upload := range uploads {
-		digest, size, err := s.writeBlob(upload.Reader, remaining)
-		if err != nil {
+	for i, upload := range uploads {
+		blob := staged[i]
+		if err := s.publishBlob(blob); err != nil {
 			return nil, err
 		}
-		remaining -= size
-		id, err := randomID()
-		if err != nil {
-			return nil, err
+		var id string
+		for {
+			generated, err := randomID()
+			if err != nil {
+				return nil, err
+			}
+			id = "f_" + generated
+			if _, exists := next.Files[id]; !exists {
+				break
+			}
 		}
-		id = "f_" + id
-		meta := File{ID: id, Name: upload.Name, RuntimeName: runtimeName(id, upload.Name), Size: size, SHA256: digest, ModifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		meta := File{ID: id, Name: upload.Name, RuntimeName: runtimeName(id, upload.Name), Size: blob.size, SHA256: blob.digest, ModifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		next.Files[id] = meta
 		result = append(result, meta)
 	}
@@ -257,24 +286,42 @@ func runtimeName(id, name string) string {
 	return prefix + n + extension
 }
 func (s *Store) ReplaceContent(id string, reader io.Reader, etag string, maxBytes int64) (File, error) {
+	s.lifecycle.RLock()
+	defer s.lifecycle.RUnlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		return File{}, os.ErrClosed
 	}
 	meta, ok := s.state.Files[id]
+	s.mu.Unlock()
 	if !ok {
 		return File{}, ErrNotFound
 	}
 	if etag != meta.ETag() {
 		return File{}, ErrConflict
 	}
-	digest, size, err := s.writeBlob(reader, maxBytes)
+	blob, err := s.stageBlob(reader, maxBytes)
 	if err != nil {
 		return File{}, err
 	}
-	meta.SHA256 = digest
-	meta.Size = size
+	defer s.removePending(blob.path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Another client can commit while this request is streaming. Check again
+	// before publishing bytes or changing metadata; a loser leaves no blob.
+	meta, ok = s.state.Files[id]
+	if !ok {
+		return File{}, ErrNotFound
+	}
+	if etag != meta.ETag() {
+		return File{}, ErrConflict
+	}
+	if err = s.publishBlob(blob); err != nil {
+		return File{}, err
+	}
+	meta.SHA256 = blob.digest
+	meta.Size = blob.size
 	meta.ModifiedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	next := s.state
 	next.Files = clone(s.state.Files)
@@ -300,48 +347,61 @@ func (s *Store) removePending(name string) {
 	}
 	_ = s.root.Remove(name)
 }
-func (s *Store) writeBlob(reader io.Reader, maxBytes int64) (string, int64, error) {
+
+type pendingBlob struct {
+	path, digest string
+	size         int64
+}
+
+// stageBlob reads and fsyncs a private pending file without locking workspace
+// metadata. The caller keeps lifecycle read-locked until cleanup or publication.
+func (s *Store) stageBlob(reader io.Reader, maxBytes int64) (pendingBlob, error) {
 	if maxBytes < 0 {
-		return "", 0, ErrTooLarge
+		return pendingBlob{}, ErrTooLarge
 	}
 	id, err := randomID()
 	if err != nil {
-		return "", 0, err
+		return pendingBlob{}, err
 	}
 	temp := "pending-" + id
 	f, err := s.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", 0, err
+		return pendingBlob{}, err
 	}
-	defer s.removePending(temp)
+	complete := false
+	defer func() {
+		if !complete {
+			s.removePending(temp)
+		}
+	}()
 	defer f.Close()
 	hash := sha256.New()
 	size, err := io.Copy(io.MultiWriter(f, hash), io.LimitReader(reader, maxBytes+1))
 	if err != nil {
-		return "", 0, err
+		return pendingBlob{}, err
 	}
 	if size > maxBytes {
-		return "", 0, ErrTooLarge
+		return pendingBlob{}, ErrTooLarge
 	}
 	if err = f.Sync(); err != nil {
-		return "", 0, err
+		return pendingBlob{}, err
 	}
 	if err = f.Close(); err != nil {
-		return "", 0, err
+		return pendingBlob{}, err
 	}
-	digest := hex.EncodeToString(hash.Sum(nil))
-	if err = s.root.Rename(temp, "blobs/"+digest); err != nil {
-		return "", 0, err
+	complete = true
+	return pendingBlob{path: temp, digest: hex.EncodeToString(hash.Sum(nil)), size: size}, nil
+}
+func (s *Store) publishBlob(blob pendingBlob) error {
+	if err := s.root.Rename(blob.path, "blobs/"+blob.digest); err != nil {
+		return err
 	}
 	directory, err := s.root.Open("blobs")
 	if err != nil {
-		return "", 0, err
+		return err
 	}
 	defer directory.Close()
-	if err = directory.Sync(); err != nil {
-		return "", 0, err
-	}
-	return digest, size, nil
+	return directory.Sync()
 }
 func (s *Store) commit(next state) error {
 	body, err := json.Marshal(next)

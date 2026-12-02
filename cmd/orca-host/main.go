@@ -15,6 +15,7 @@ import (
 
 	"orca-pi/internal/artifacts"
 	"orca-pi/internal/httpapi"
+	"orca-pi/internal/overlay"
 	"orca-pi/internal/store"
 )
 
@@ -49,7 +50,7 @@ func run() error {
 		log.Print("artifact verification and workspace check passed")
 		return nil
 	}
-	server := &http.Server{Addr: *listen, Handler: httpapi.New(workspace, hosted, *maxBytes), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	server := &http.Server{Addr: *listen, Handler: httpapi.New(workspace, overlay.New(hosted), *maxBytes), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	stopped := make(chan error, 1)

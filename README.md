@@ -27,9 +27,10 @@ all response headers and paths. Plain remote HTTP cannot provide the secure
 context required by the runtime. HTTPS or localhost must expose
 `crossOriginIsolated === true` and `SharedArrayBuffer`; the browser also needs
 WebGL2, OffscreenCanvas, WebAssembly threads, and JavaScript Promise Integration
-(JSPI). Isolation alone does not establish browser compatibility. The published
-build was investigated with Chromium; real browser startup and cross-device
-configuration/import/drop integration belong to the subsequent frontend overlay.
+(JSPI). Isolation alone does not establish browser compatibility. The host overlay
+is exercised with Chromium, including native setup, mesh
+import, drag-and-drop, project saving and reopening from an independent browser
+context. This does not establish compatibility with every browser or profile.
 
 The API is one shared workspace with no authentication or per-user separation.
 Keep it private or enforce access control at the HTTPS proxy. Configuration may
@@ -45,7 +46,7 @@ There is no network acquisition during server startup: startup verifies every
 locked local object and rejects an incomplete or changed distribution.
 
 Artifacts live in the ignored `artifacts/` directory, separate from Go source and
-future overlay files. Keep this directory as the runtime installation/cache; it
+host-owned overlay files. Keep this directory as the runtime installation/cache; it
 is about 266 MB. Acquisition needs network access; tests do not. If interrupted,
 rerun the same command to reuse verified files. A partial/corrupt existing object
 fails verification; inspect and remove that specific file before reacquiring it.
@@ -72,7 +73,8 @@ that GitHub main exactly reproduces the package. `SOURCE.txt` identifies native
 OrcaSlicer v2.3.2 commit `c724a3f5`, Muon3D `cdd8195`, wxWidgets `139e4f2`, and
 Emscripten 6.0.10; its browser label differs from the published directory label.
 The upstream service worker also embeds an older version directory. Its bytes
-remain unchanged. Browser startup with that worker is left to overlay integration.
+remain unchanged under `/orca/pristine-wxwebview-sw.js`; a host wrapper imports
+them and aliases its old resource label to the pinned distribution.
 
 Known decoded program pins:
 
@@ -94,13 +96,14 @@ version and research pins in the acquisition script as well.
 Entry: `cmd/orca-host/main.go`. `internal/artifacts.Open(directory, lockPath)`
 verifies and serves the pristine layout. `internal/store.Open(directory)` owns
 persistence. `internal/httpapi.New(workspace, artifactHandler, maxBodyBytes)` wraps
-artifact hosting with the API and isolation headers. The artifact handler is a
-separate dependency so the next task can provide a host-owned entry shell that
-loads unchanged program/data/resource objects.
+artifact hosting with the API and isolation headers. `internal/overlay.New`
+provides the host-owned shell and scripts, loading unchanged program, data and
+resource objects from the verified artifact handler.
 
 The host serves `/orca/2.3.2-oto34s4/`, `/orca/resources/...`, and
 `/orca/wxwebview-sw.js`. Missing paths return errors, with no HTML app fallback.
-HTML and the service worker use `Cache-Control: no-cache` for revalidation.
+The host shell, scripts and worker wrapper use `Cache-Control: no-store`;
+pristine HTML and the original worker revalidate with `no-cache`.
 Versioned non-HTML assets are immutable for one year; shared paths revalidate.
 Every response, including errors, has COOP `same-origin`, COEP `require-corp`,
 CORP `same-origin`, and `X-Content-Type-Options: nosniff`. WASM is
@@ -108,10 +111,55 @@ CORP `same-origin`, and `X-Content-Type-Options: nosniff`. WASM is
 `application/octet-stream`. API responses use `no-store` and live outside the
 `/orca/` service-worker scope. Optional upstream printer/network relays are absent.
 
-The entry currently remains the **pristine upstream shell**, including its browser
-persistence modules. The frontend task must replace that shell and those modules
-with the API overlay. This backend alone does not make upstream browser storage
-server-authoritative or complete cross-device behavior.
+The entry omits upstream `home-folder-sync.js`, `project-folder.js` and
+`boolean3d-folder.js`. The API is the only durable user workspace. A synchronous
+`preRun` hook adds a run dependency before fetching the snapshot and every bound
+file; native startup stays blocked until all requests succeed. An empty successful
+snapshot permits first-use setup. A failed request shows **Retry** and never
+falls back to browser state. `localStorage` and `sessionStorage` expose in-memory
+Storage-compatible objects; no existing browser user state is read or migrated.
+
+Regular files under `.OrcaSlicer/`, `.config/` and `.local/share/keyrings/` are
+snapshotted with bytes, mode and modification time. Symlinks are never traversed.
+Temporary `.tmp`/`.lock` files and `.OrcaSlicer/{log,cache,tmp}` are excluded.
+Close, rename and metadata changes schedule serialized saves with the exact
+acknowledged config ETag. `Module.serverWorkspace.flush()` resolves after all
+pending output/config acknowledgements, or rejects while retaining pending data.
+A transient error can be retried; a 412 conflict keeps local work pending and
+requires preserving it before reloading. A failed tab close cannot guarantee
+unsaved work: wait for **Saved on server** before closing.
+
+Native `input[type=file]` requests open **Server files**, honoring `accept`,
+`multiple` and cancellation. Selections download canonical `runtimeName` Files and
+feed the native input's `change` event without uploading them again. Drops retain
+the original Files synchronously and commit each entire batch before invoking
+native Import. Concurrent batches stay FIFO; modal setup, native busy state and
+active imports delay the next batch. An incompatible batch stays on the server
+and can be skipped using **Skip automatic open**; cancelling a picker does not
+cause an automatic dialog loop. A stalled shortcut handoff can be cancelled and
+resumed from the status panel.
+
+Native completed Downloads writes/renames are captured before the original
+browser-download watcher installs. New outputs use POST; bound paths use PUT with
+the exact content ETag, preserving canonical identity. Path bindings are saved in
+the shared config and restored before native startup. Output bytes are opaque.
+The worker wrapper keeps transient webview credential/session entries in memory;
+its immutable runtime cache and the pristine webview implementation remain usable.
+
+For a path-mounted HTTPS proxy, strip the external prefix before forwarding and
+open `<prefix>/orca/2.3.2-oto34s4/` directly. Host asset URLs, API requests, webview
+URL resolution and worker resource requests retain that prefix. The origin-root
+`/` redirect does not discover a proxy's external prefix.
+
+The native bridge is intentionally pinned: it recognizes the program's `Running
+app` post-OnInit marker, sends Ctrl+I through `Module.wxPage.post`, and waits for
+source reads plus the native busy/modal lifecycle. It does not call an unexported
+open/reload/main function or modify/recompile WASM. Review these seams alongside
+any upstream version change. The build emits upstream diagnostics, including a
+first-use missing `printer_preview_.png`; the scene remains usable with shipped
+Bambu Lab A1 resources. Generic Klipper setup also requests an absent
+`printer_preview_my_klipper_01.png`. No fabricated preview/resource substitutes
+are served; this profile limitation remains upstream.
 
 ## API contract
 
@@ -177,7 +225,8 @@ Focused checks (no full project/end-to-end suite):
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
 go test -race ./internal/store ./internal/httpapi ./internal/artifacts
-go vet ./cmd/orca-host ./internal/store ./internal/httpapi ./internal/artifacts
+go test -race ./internal/overlay
+go vet ./cmd/orca-host ./internal/store ./internal/httpapi ./internal/artifacts ./internal/overlay
 go build -o orca-host ./cmd/orca-host
 go run ./cmd/orca-host -artifacts artifacts -data data -check
 ```
@@ -187,3 +236,32 @@ They cover restart persistence, byte fidelity, complete batch visibility,
 conditional writes, invalid paths, symlink escapes, body limits, MIME/cache rules,
 isolation headers and corrupt/missing artifacts. Live acquisition is a separate
 verified operation, not a test network dependency.
+
+Overlay checks require Node.js with built-in `File`/`fetch` (Node 22+), Python,
+verified local artifacts and Playwright's Chromium:
+
+```sh
+npm ci
+npx playwright install chromium
+npm run test:overlay
+npm run test:browser
+# Optional existing compatible Chromium instead of the Playwright download:
+CHROMIUM=/absolute/path/to/chrome npm run test:browser
+# Exercise the same native flow through a path mount:
+ORCA_BASE_PATH=/mounted npm run test:browser
+```
+
+These are focused overlay checks, not the full project suite. Browser fixtures
+start an isolated Go host on an OS-assigned port, block external requests and
+remove their own workspace after shutdown. Early-runtime tests hold API responses
+to prove the startup barrier, failure/retry behavior, filesystem snapshots and
+picker bytes. The native flow completes the real wizard, imports an STL, holds a
+drop upload before acknowledgement, holds the native busy-clear transition, saves
+and parses native 3MF meshes, then opens a fresh browser context to verify presets,
+recent projects and further import/save operations. It also exports all objects
+through the native File menu and verifies the server-held binary STL. Queue/save
+unit checks cover
+concurrent batches, conditional-write conflicts, failed heads, Retry recovery and
+A→B→A output changes while an acknowledgement is held. No assertion relies on a
+sleep being long enough. Browser diagnostics are written under ignored `.runtime/`;
+remove your own diagnostics after inspection.

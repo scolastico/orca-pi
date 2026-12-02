@@ -36,6 +36,114 @@ The API is one shared workspace with no authentication or per-user separation.
 Keep it private or enforce access control at the HTTPS proxy. Configuration may
 include keyring material. Protect and back up the entire `data` directory.
 
+## Docker and Compose
+
+Build and run the complete app locally with Docker (BuildKit enabled):
+
+```sh
+docker build -t orca-pi:local .
+docker volume create orca-data
+docker run -d --name orca-pi --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v orca-data:/data orca-pi:local
+```
+
+Open `http://localhost:8080/orca/2.3.2-oto34s4/` on the Docker host. The Go host
+listens on `0.0.0.0:8080` inside the container; the example publishes only on the
+host's loopback interface. For remote browsers, use an **HTTPS reverse proxy**
+that can reach this port and preserves the paths and isolation headers described
+above. A proxy in a separate container needs a shared network and an upstream
+of `orca:8080` (Compose) rather than its own localhost. Enforce access control at
+the proxy when exposing the shared workspace. The image does not provide TLS or
+authentication, and plain HTTP to a remote IP is insufficient for the runtime.
+
+The build uses Go **1.25** to compile the host and its embedded frontend overlay.
+A separate stage runs the existing acquisition script against `upstream.lock.json`,
+downloading and verifying all 3,400 pristine objects. The final Alpine image
+contains the host, lock and full artifact installation, without Python, the Go
+toolchain or a WebAssembly build. Build-time acquisition needs network access;
+container startup only verifies the installed bytes and never downloads them.
+BuildKit caches the acquisition stage until its inputs change. Local artifacts,
+workspace data, Git metadata, `node_modules`, caches and test/build outputs are
+excluded from the build context by `.dockerignore`.
+
+The image runs as **UID/GID 10001:10001**. Its persistent workspace is **`/data`**,
+with a private 0700 root, 0700 subdirectories and 0600 files. A new named volume
+inherits the image directory's ownership. An existing volume or optional bind
+mount must already be writable by that UID/GID; startup does not change ownership.
+Keep the volume on a local filesystem supporting atomic rename, `fsync` and file
+locks. Run only one host against a given workspace. Back up `manifest.json` and
+`blobs/` together while the host is stopped; see persistence details below.
+Runtime files under `/opt/orca` are separate from user data.
+
+To replace a locally built container while keeping configuration and uploaded files:
+
+```sh
+docker stop orca-pi
+docker rm orca-pi
+docker build -t orca-pi:local .
+docker run -d --name orca-pi --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v orca-data:/data orca-pi:local
+```
+
+Alternatively, the app-only `compose.yaml` builds locally and declares its own
+persistent named volume (`<compose-project>_orca-data`):
+
+```sh
+docker compose up -d --build
+docker compose up -d --build --force-recreate
+docker compose down
+```
+
+Recreation and `down` retain the volume. Reuse the same Compose project name when
+starting again. `docker compose down -v` explicitly deletes its data volume.
+
+Every push to **`main`** triggers `.github/workflows/image.yaml` to build and
+publish **`ghcr.io/<owner>/<repo>:latest`**, using the GitHub repository's owner
+and name converted to lowercase. Published image platforms are **`linux/amd64`**
+and **`linux/arm64`** (including a 64-bit Raspberry Pi OS); local `docker build`
+defaults to the current Docker platform. The WASM/runtime bytes are identical on
+both platforms; browser requirements above still apply to the client device.
+The workflow uses the built-in `GITHUB_TOKEN` with only `contents: read` and
+`packages: write`, following [GitHub's GHCR publication flow](https://docs.github.com/en/actions/tutorials/publish-packages/publish-docker-images).
+No separate registry secret is required. Publication is not performed locally:
+the first GitHub-hosted publication awaits pushing this workflow to `main`.
+
+For a published image, replace `owner/repo` with the lowercase GitHub repository:
+
+```sh
+export ORCA_IMAGE=ghcr.io/owner/repo:latest
+docker pull "$ORCA_IMAGE"
+docker volume create orca-data
+docker run -d --name orca-pi --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -v orca-data:/data "$ORCA_IMAGE"
+# Or use the Compose named volume (separate from the docker run volume above):
+docker compose pull
+docker compose up -d --no-build
+# Fetch and apply a later main build, retaining the Compose data volume:
+docker compose pull
+docker compose up -d --no-build --force-recreate
+```
+
+Choose either `docker run` or Compose to avoid competing for port 8080. For a
+private GHCR package, authenticate with `docker login ghcr.io` before pulling.
+
+Focused packaging verification, after building the image:
+
+```sh
+docker compose config -q
+python3 scripts/smoke_container.py orca-pi:local
+```
+
+The smoke check starts the real host in a disposable `--rm` container with a
+read-only root and tmpfs at `/data`. It checks API configuration/file writes,
+the embedded app shell, pristine WASM/JS/resource hashes and MIME/isolation
+headers, then restarts the host process and reads the saved configuration/files.
+It awaits actual API readiness and process exit, without timed sleeps. It removes
+the container on success or failure, creates no volumes or networks, and uses no
+host data mounts or external downloads. Process restart preserves tmpfs only
+within that container; deployment persistence across container replacement comes
+from the Compose named-volume wiring, validated with `docker compose config`.
+
 ## Pristine upstream distribution
 
 The checked-in `upstream.lock.json` pins **3,400 objects**, **266,203,403 decoded

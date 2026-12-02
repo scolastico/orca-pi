@@ -1,0 +1,22 @@
+# Only the host, its embedded overlay, and the locked acquisition inputs are needed.
+**
+!Dockerfile
+!go.mod
+!cmd/
+!cmd/orca-host/
+!cmd/orca-host/main.go
+!internal/
+!internal/artifacts/
+!internal/artifacts/*.go
+!internal/httpapi/
+!internal/httpapi/*.go
+!internal/overlay/
+!internal/overlay/*.go
+!internal/overlay/web/
+!internal/overlay/web/*
+!internal/store/
+!internal/store/*.go
+!scripts/
+!scripts/acquire.py
+!upstream.lock.json
+**/*_test.go

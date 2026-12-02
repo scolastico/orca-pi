@@ -1,0 +1,13 @@
+services:
+  orca:
+    # Set ORCA_IMAGE to ghcr.io/<owner>/<repo>:latest to use the published image.
+    image: ${ORCA_IMAGE:-orca-pi:local}
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - orca-data:/data
+    restart: unless-stopped
+
+volumes:
+  orca-data:

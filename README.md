@@ -289,8 +289,9 @@ content blobs are retained until a separate, future garbage collector exists.
   strings. `fileBindings` maps paths under `Uploads/`, `Downloads/`, `Projects/`,
   `Boolean3d/`, or `Links/` to existing canonical file IDs. Returns `200`, a new
   ETag, and `{"revision":"config-1"}` after persistence. Stale or missing ETag:
-  `412`. Paths containing traversal, backslashes, controls, duplicate files, or
-  file/directory collisions are rejected.
+  `412`. A binding to a missing/deleted file also returns `412`, even with the
+  current config ETag. Paths containing traversal, backslashes, controls, duplicate
+  files, or file/directory collisions are rejected.
 - `GET /api/v1/files?accept=.stl,.3mf` (without `parentId`): legacy flat list
   of files across all folders, `200 {"files":[metadata...]}`. Extension
   matching is case-insensitive; omit `accept` for all files. Metadata:
@@ -402,9 +403,12 @@ Rename/move preserves identity, bytes, content ETag, runtime name, modification
 time and all native path bindings. A folder move also preserves descendant IDs
 and parent relationships. File deletion removes the canonical file and **every**
 persisted binding to its ID in one manifest commit, while preserving all other
-config data. It advances the config ETag even for an unbound file, making a stale
-config save return `412` rather than restoring old bindings. GET content after
-delete returns `404`; a stale conditional content save returns `412`. Native
+config data. It advances the config ETag only when persisted bindings are removed.
+Deleting an unbound file keeps the config ETag, allowing other tabs to autosave
+with their acknowledged revision. A config save referencing a missing/deleted file
+returns `412` even with a current ETag, preventing stale unacknowledged bindings
+from being restored. GET content after delete returns `404`; a stale conditional
+content save returns `412`. Native
 clients holding deleted files must preserve pending work before reloading.
 
 Writes serialize at the manifest commit. Upload/content staging holds no workspace
@@ -413,8 +417,9 @@ before committing. A competing management/content mutation causes `412` and
 leaves no visible partial batch. Concurrent config saves are retained. Content
 replacement rechecks the content ETag/existence and uses the latest display
 name/parent, preserving a concurrent move; deletion during streaming causes `412`.
-A delete racing a config save either removes its committed bindings or invalidates
-the stale save. All errors leave the last committed manifest usable on restart;
+A delete racing a config save either removes its committed bindings or rejects
+a save containing stale bindings with `412`. All errors leave the last committed
+manifest usable on restart;
 unreferenced physical blobs may remain after a storage failure.
 
 ## Persistence and focused checks

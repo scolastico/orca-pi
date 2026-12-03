@@ -101,7 +101,7 @@ func TestValidationAndAtomicBatch(t *testing.T) {
 			t.Fatal(files, err)
 		}
 	}
-	if _, err := s.ReplaceConfig(Snapshot{FileBindings: map[string]string{"Uploads/missing.stl": "f_missing"}}, s.Config().ETag()); !errors.Is(err, ErrInvalidPath) {
+	if _, err := s.ReplaceConfig(Snapshot{FileBindings: map[string]string{"Uploads/missing.stl": "f_missing"}}, s.Config().ETag()); !errors.Is(err, ErrConflict) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"bad\n.stl", "bad\x00.stl", "../part.stl", "a/b.stl", "a\\b.stl", ""} {

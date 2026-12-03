@@ -182,3 +182,54 @@ func TestFolderMutationHTTPValidationAndUploadAtomicity(t *testing.T) {
 		}
 	}
 }
+
+func TestUnboundDeletePreservesAutosaveAndRejectsStaleBindings(t *testing.T) {
+	h, s := setup(t, 8192)
+	files, err := s.Add([]store.Upload{{Name: "old.stl", Reader: strings.NewReader("mesh")}}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := request(h, "GET", "/api/v1/config", nil, nil)
+	configTag := before.Header().Get("ETag")
+	current, _ := listing(t, h, "root")
+	removed := request(h, "DELETE", "/api/v1/files/"+files[0].ID, nil, map[string]string{"If-Match": current.Header.Get("ETag")})
+	if removed.Code != 204 {
+		t.Fatal(removed.Code, removed.Body.String())
+	}
+	after := request(h, "GET", "/api/v1/config", nil, nil)
+	if after.Header().Get("ETag") != configTag {
+		t.Fatal("unbound delete broke autosave revision", configTag, after.Header().Get("ETag"))
+	}
+	// An unacknowledged binding must conflict even though the config did not change.
+	stale := request(h, "PUT", "/api/v1/config", strings.NewReader(`{"fileBindings":{"Uploads/stale.stl":"`+files[0].ID+`"}}`), map[string]string{"If-Match": configTag})
+	if stale.Code != 412 {
+		t.Fatal("stale binding", stale.Code, stale.Body.String())
+	}
+	assertError(t, stale, "conflict")
+	if s.Config().ETag() != configTag || len(s.Config().FileBindings) != 0 {
+		t.Fatal("stale binding mutated config", s.Config())
+	}
+	saved := request(h, "PUT", "/api/v1/config", strings.NewReader(`{"storage":{"after-delete":"saved"}}`), map[string]string{"If-Match": configTag})
+	if saved.Code != 200 || s.Config().Storage["after-delete"] != "saved" {
+		t.Fatal("autosave after delete", saved.Code, saved.Body.String())
+	}
+}
+
+func TestMissingBindingWithCurrentRevisionIsActionable(t *testing.T) {
+	h, s := setup(t, 8192)
+	files, err := s.Add([]store.Upload{{Name: "old.stl", Reader: strings.NewReader("mesh")}}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, _ := listing(t, h, "root")
+	removed := request(h, "DELETE", "/api/v1/files/"+files[0].ID, nil, map[string]string{"If-Match": current.Header.Get("ETag")})
+	if removed.Code != 204 {
+		t.Fatal(removed.Code, removed.Body.String())
+	}
+	fresh := request(h, "GET", "/api/v1/config", nil, nil)
+	stale := request(h, "PUT", "/api/v1/config", strings.NewReader(`{"fileBindings":{"Uploads/stale.stl":"`+files[0].ID+`"}}`), map[string]string{"If-Match": fresh.Header().Get("ETag")})
+	if stale.Code != 412 {
+		t.Fatal(stale.Code, stale.Body.String())
+	}
+	assertError(t, stale, "conflict")
+}

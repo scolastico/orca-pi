@@ -71,7 +71,9 @@ func validateSnapshot(snapshot Snapshot, files map[string]File) error {
 			return ErrInvalidPath
 		}
 		if _, ok := files[id]; !ok {
-			return ErrInvalidPath
+			// A tab can hold an unacknowledged binding to a file deleted by another
+			// client even when its config revision is current. Do not resurrect it.
+			return ErrConflict
 		}
 	}
 	if ancestorCollision(bindings) {

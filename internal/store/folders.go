@@ -253,15 +253,17 @@ func (s *Store) DeleteFile(id, etag string) error {
 	next.WorkspaceSequence++
 	next.Files = clone(s.state.Files)
 	delete(next.Files, id)
-	// Config and canonical records share one commit. Invalidate even unbound stale
-	// snapshots, which may contain a binding this server has not yet acknowledged.
-	next.Sequence++
+	// Config and canonical records share one commit. Only advance the config
+	// revision when removing bindings; unrelated tabs can keep saving otherwise.
 	next.Config = clone(s.state.Config)
-	next.Config.Revision = fmt.Sprintf("config-%d", next.Sequence)
 	for p, bound := range next.Config.FileBindings {
 		if bound == id {
 			delete(next.Config.FileBindings, p)
 		}
+	}
+	if len(next.Config.FileBindings) != len(s.state.Config.FileBindings) {
+		next.Sequence++
+		next.Config.Revision = fmt.Sprintf("config-%d", next.Sequence)
 	}
 	return s.commit(next)
 }

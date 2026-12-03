@@ -29,12 +29,17 @@ func New(pristine http.Handler) http.Handler {
 			r.URL.Path = "/host/server-worker.js"
 			p = r.URL.Path
 		}
+		if p == "/files.js" {
+			r = r.Clone(r.Context())
+			r.URL.Path = artifacts.Entry + "files.js"
+			p = r.URL.Path
+		}
 		if strings.HasPrefix(p, "/orca/2.3.2-oto34/") {
 			r = r.Clone(r.Context())
 			r.URL.Path = artifacts.Entry + strings.TrimPrefix(p, "/orca/2.3.2-oto34/")
 			p = r.URL.Path
 		}
-		if p == artifacts.Entry || p == artifacts.Entry+"index.html" {
+		if p == "/" || p == "" || p == artifacts.Entry || p == artifacts.Entry+"index.html" {
 			if r.Method != "GET" && r.Method != "HEAD" {
 				w.Header().Set("Allow", "GET, HEAD")
 				http.Error(w, "Method not allowed", 405)

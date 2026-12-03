@@ -5,14 +5,17 @@
   const { Workspace, memoryStorage } = OrcaServerCore;
   const panel = document.createElement('section');
   panel.id = 'server-workspace';
-  panel.innerHTML = '<div role="status" id="server-status">Loading server workspace…</div><button id="server-retry" hidden>Retry</button>';
+  panel.innerHTML = '<div role="status" id="server-status">Loading server workspace…</div><button id="server-retry" hidden>Retry</button><button id="server-preserve" hidden>Download pending files</button>';
   document.body.appendChild(panel);
-  const message = panel.querySelector('#server-status'), retry = panel.querySelector('button');
+  const message = panel.querySelector('#server-status'), retry = panel.querySelector('#server-retry'), preserve = panel.querySelector('#server-preserve');
   const status = (state, text) => {
     panel.dataset.state = state; message.textContent = text;
     retry.hidden = state !== 'error';
+    preserve.hidden = state !== 'error' || !Module.serverWorkspace?.outputs.length;
+    const filesButton = panel.querySelector('#server-files');
+    if (filesButton) filesButton.disabled = !Module.serverWorkspace?.hydrated;
   };
-  const prefix = location.pathname.slice(0, location.pathname.lastIndexOf('/orca/'));
+  const prefix = window.ORCA_HOST_PREFIX;
   const workspace = new Workspace({ status, base: prefix + '/api/v1' });
   // The upstream webview maps file:///orca/... to the origin root. A path-mode
   // reverse proxy adds a prefix to HTTP addresses, never to native FS paths.
@@ -37,6 +40,15 @@
     }
   }
   Module.serverWorkspace = workspace;
+  preserve.onclick = () => {
+    // Explicit recovery never acknowledges or discards conflicted server writes.
+    for (const file of workspace.pendingFiles()) {
+      const address = URL.createObjectURL(file), link = document.createElement('a');
+      link.href = address; link.download = file.name; link.hidden = true;
+      document.body.append(link); link.click(); link.remove();
+      window.addEventListener('pagehide', () => URL.revokeObjectURL(address), { once: true });
+    }
+  };
   // Redirect every runtime config/keyring key, including wx's generic enumerated
   // keys. The old browser Storage object is never read, copied or restored.
   Object.defineProperty(window, 'localStorage', { configurable: true, value: workspace.storage });
@@ -91,11 +103,18 @@
   function observeFilesystem() {
     const FS = Module.FS;
     workspace.snapshot = snapshot;
+    workspace.removeLocalFiles = paths => {
+      for (const relative of paths) {
+        const path = HOME + '/' + relative;
+        if (!relative || path === HOME || !path.startsWith(HOME + '/') || relative.split('/').some(part => part === '..' || part === '.')) throw new Error('Invalid bound path');
+        try { FS.unlink(path); } catch (error) { if (error.errno !== 44) throw error; }
+      }
+    };
     function completed(path) {
       if (configPath(path) && !transient(path)) workspace.changed();
       if (typeof path !== 'string' || !path.startsWith(HOME + '/') || transient(path)) return;
       const relative = path.slice(HOME.length + 1);
-      if (!relative.startsWith('Downloads/') && !workspace.bindings[relative]) return;
+      if (!relative.startsWith('Downloads/') && !workspace.bindings[relative] && !workspace.deletedPaths.has(relative)) return;
       try {
         if (FS.isFile(FS.lstat(path).mode)) workspace.output(relative, FS.readFile(path));
       } catch (error) { status('error', 'Could not retain output: ' + error.message); }

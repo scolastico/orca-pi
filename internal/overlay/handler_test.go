@@ -13,7 +13,7 @@ func TestHostShellAndPristinePassThrough(t *testing.T) {
 	var requested string
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requested = r.URL.Path; w.Write([]byte("pristine")) })
 	h := New(next)
-	for _, p := range []string{artifacts.Entry, artifacts.Entry + "index.html"} {
+	for _, p := range []string{"/", artifacts.Entry, artifacts.Entry + "index.html"} {
 		r := httptest.NewRecorder()
 		h.ServeHTTP(r, httptest.NewRequest("GET", p, nil))
 		if r.Code != 200 || !strings.Contains(r.Body.String(), "server-overlay.js") || strings.Contains(r.Body.String(), "home-folder-sync.js") {
@@ -59,5 +59,14 @@ func TestWebviewWorkerWrapsPristineWorker(t *testing.T) {
 	h.ServeHTTP(r, httptest.NewRequest("GET", "/orca/pristine-wxwebview-sw.js", nil))
 	if requested != "/orca/wxwebview-sw.js" || r.Body.String() != "pristine-worker" {
 		t.Fatalf("original worker must pass through: %s %s", requested, r.Body.String())
+	}
+}
+
+func TestRootRuntimeMetadataAlias(t *testing.T) {
+	var requested string
+	h := New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requested = r.URL.Path }))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/files.js", nil))
+	if requested != artifacts.Entry+"files.js" {
+		t.Fatalf("root install metadata alias: %s", requested)
 	}
 }

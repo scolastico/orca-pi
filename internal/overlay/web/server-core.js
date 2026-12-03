@@ -39,7 +39,7 @@
     constructor({ fetch = root.fetch.bind(root), status = () => {}, base = '/api/v1' } = {}) {
       this.fetch = fetch; this.status = status; this.base = base;
       this.hydrated = false; this.revision = null; this.generation = 0; this.saved = 0;
-      this.bindings = {}; this.contentTags = new Map(); this.contents = new Map(); this.outputs = [];
+      this.deletedPaths = new Set(); this.bindings = {}; this.contentTags = new Map(); this.contents = new Map(); this.outputs = []; this.outputAcks = [];
       this.storage = memoryStorage(() => this.changed());
       this.snapshot = () => [];
       this.error = null; this.running = null;
@@ -79,6 +79,7 @@
       queueMicrotask(() => this.flush().catch(() => {}));
     }
     async flush() {
+      if (this.management) { await this.management; return this.flush(); }
       if (this.running) { await this.running; return this.flush(); }
       if (this.error) throw this.error;
       if (!this.hydrated || !this.pending) return;
@@ -103,9 +104,11 @@
           }
         }
         this.status('saved', 'Saved on server');
+        for (const output of this.outputAcks.splice(0)) this.outputAcknowledged?.(output);
+        this.afterFlush?.();
       } catch (error) {
         this.error = error;
-        this.status('error', error.status === 412 ? 'Server conflict. Pending edits kept in this tab. Reload only after preserving your work.' : `Server save failed. Pending edits kept: ${error.message}`);
+        this.status('error', error.status === 412 ? 'Server conflict. Pending edits kept in this tab. Download pending files before reloading; upload preserved files in a fresh tab.' : `Server save failed. Pending edits kept: ${error.message}`);
         throw error;
       }
     }
@@ -121,10 +124,59 @@
       const response = await this.request('/files' + filter);
       return (await response.json()).files.filter(file => matchesAccept(file, accept));
     }
-    async upload(files) {
+    async folder(id = 'root', accept = '') {
+      const response = await this.request('/folders/' + encodeURIComponent(id));
+      const view = await response.json();
+      view.etag = response.headers.get('ETag');
+      if (!view.etag) throw new Error('Server did not provide a workspace revision');
+      view.files = view.files.filter(file => matchesAccept(file, accept));
+      return view;
+    }
+    async mutate(kind, id, location, etag) {
+      const response = await this.request('/' + kind + (id ? '/' + encodeURIComponent(id) : ''), {
+        method: id ? 'PATCH' : 'POST', headers: { 'Content-Type': 'application/json', 'If-Match': etag }, body: JSON.stringify(location),
+      });
+      return response.json();
+    }
+    async remove(kind, id, etag) {
+      // Let prior acknowledgements finish, then hold config writes while the
+      // server atomically removes persisted bindings. New local edits stay pending.
+      await this.flush();
+      let release, configFailure = false;
+      this.management = new Promise(resolve => { release = resolve; });
+      try {
+        const before = await this.request('/config');
+        if (before.headers.get('ETag') !== this.revision) { configFailure = true; throw Object.assign(new Error('Server conflict. Preserve pending work before reloading.'), { status: 412 }); }
+        const expected = await before.json();
+        await this.request('/' + kind + '/' + encodeURIComponent(id), { method: 'DELETE', headers: { 'If-Match': etag } });
+        configFailure = true;
+        if (kind === 'files') {
+          const paths = Object.keys(this.bindings).filter(path => this.bindings[path] === id);
+          for (const path of paths) { this.deletedPaths.add(path); delete this.bindings[path]; }
+          this.removeLocalFiles?.(paths);
+          for (const [path, bound] of Object.entries(expected.fileBindings)) if (bound === id) delete expected.fileBindings[path];
+          this.contents.delete(id); this.contentTags.delete(id);
+          this.deleted?.(id);
+        }
+        const after = await this.request('/config'), actual = await after.json();
+        // Adopt only this delete's binding cleanup, never another device's edits.
+        expected.revision = actual.revision;
+        if (JSON.stringify(expected) !== JSON.stringify(actual)) throw Object.assign(new Error('Server conflict after delete. Preserve pending work before reloading.'), { status: 412 });
+        this.revision = after.headers.get('ETag');
+      } catch (error) {
+        if (configFailure) {
+          error.status = 412; this.error = error;
+          this.status('error', 'Delete/config reconciliation conflict. Pending edits kept. Preserve work before reloading: ' + error.message);
+        }
+        throw error;
+      } finally { this.management = null; release(); }
+      if (this.pending) await this.flush();
+    }
+    async upload(files, destination) {
       const form = new FormData();
-      for (const file of files) form.append('files', file, file.name);
-      const response = await this.request('/files', { method: 'POST', body: form });
+      files.forEach((file, i) => form.append('files', file, destination?.names?.[i] ?? file.name));
+      const path = '/files' + (destination ? '?parentId=' + encodeURIComponent(destination.parentId) : '');
+      const response = await this.request(path, { method: 'POST', body: form, ...(destination ? { headers: { 'If-Match': destination.etag } } : {}) });
       return (await response.json()).files;
     }
     async select(files) {
@@ -139,7 +191,7 @@
         this.contents.set(file.id, new Uint8Array(bytes));
       }
       if (selected.length) { this.changed(); await this.flush(); }
-      return selected.map(({file, bytes}) => new File([bytes], file.runtimeName, { type: types[file.name.split('.').pop().toLowerCase()] || 'application/octet-stream' }));
+      return selected.map(({file, bytes}) => new File([bytes], file.runtimeName, { type: types[file.runtimeName.split('.').pop().toLowerCase()] || 'application/octet-stream' }));
     }
     output(path, bytes) {
       const id = this.bindings[path];
@@ -149,7 +201,9 @@
       this.outputs.push({ path, bytes: bytes.slice() });
       this.changed();
     }
+    pendingFiles() { return this.outputs.map(({ path, bytes }) => new File([bytes], path.split('/').pop())); }
     async saveOutput({ path, bytes }) {
+      if (this.deletedPaths.has(path)) throw Object.assign(new Error('This server file was deleted. Use Download pending files before reloading, then upload the preserved files in a fresh tab.'), { status: 412 });
       let id = this.bindings[path];
       let metadata;
       if (equalBytes(this.contents.get(id), bytes)) return;
@@ -169,6 +223,7 @@
       this.bindings[path] = id;
       this.contents.set(id, bytes.slice());
       this.generation++;
+      this.outputAcks.push({ path, id });
     }
   }
   function equalBytes(a, b) { return a && a.length === b.length && a.every((byte, i) => byte === b[i]); }
@@ -178,15 +233,18 @@
       this.queue = []; this.armed = null; this.claimed = null; this.blocked = false;
     }
     get length() { return this.queue.length; }
-    async enqueue(files) {
-      const slot = { files: null };
+    async enqueue(files, { committed = false, project = false } = {}) {
+      const slot = { files: null, project };
       this.queue.push(slot);
-      try { slot.files = await this.upload(files); }
+      try {
+        slot.files = committed ? files : await this.upload(files);
+        if (!slot.files) this.queue.splice(this.queue.indexOf(slot), 1);
+      }
       catch (error) { this.queue.splice(this.queue.indexOf(slot), 1); this.pump(); throw error; }
       this.pump(); return slot.files;
     }
     pump() {
-      if (this.blocked || this.armed || this.claimed || !this.queue[0]?.files || !this.canImport()) return;
+      if (this.cancelledHandoff || this.blocked || this.armed || this.claimed || !this.queue[0]?.files || !this.canImport()) return;
       this.armed = this.queue[0];
       try { this.invoke(); } catch (error) { this.armed = null; throw error; }
     }
@@ -194,17 +252,30 @@
       const slot = this.armed;
       if (!slot) return null;
       this.armed = null;
-      if ((!multiple && slot.files.length > 1) || !slot.files.every(file => matchesAccept(file, accept))) {
+      if ((!multiple && slot.files.length > 1) || !slot.files.every(file => matchesAccept(slot.project && file.runtimeName ? { ...file, name: file.runtimeName } : file, accept))) {
         // An unrelated/incompatible picker cannot consume this committed batch.
         // Keep it pending, but never repeatedly reopen a cancelled dialog.
         this.blocked = true; return null;
       }
       this.claimed = slot;
       let complete = false;
-      return { files: slot.files, complete: () => {
+      return { files: slot.files, project: slot.project, current: () => !slot.cancelled, complete: () => {
         if (complete) return; complete = true;
-        this.queue.splice(this.queue.indexOf(slot), 1); this.claimed = null;
+        const index = this.queue.indexOf(slot); if (index >= 0) this.queue.splice(index, 1); this.claimed = null;
       } };
+    }
+    cancelProjects() {
+      const blockedSlot = this.blocked ? this.queue[0] : null;
+      for (const slot of [...this.queue]) {
+        if (!slot.project) continue;
+        slot.cancelled = true;
+        if (this.armed === slot) { this.armed = null; this.cancelledHandoff = true; }
+        if (this.claimed !== slot) this.queue.splice(this.queue.indexOf(slot), 1);
+      }
+      if (blockedSlot?.project && !this.queue.includes(blockedSlot)) this.blocked = false;
+    }
+    takeCancelledHandoff() {
+      const cancelled = !!this.cancelledHandoff; this.cancelledHandoff = false; return cancelled;
     }
     skipBlocked() {
       if (!this.blocked) return;

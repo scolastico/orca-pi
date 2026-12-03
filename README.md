@@ -16,7 +16,7 @@ go run ./cmd/orca-host -artifacts artifacts -data data -check
 go run ./cmd/orca-host -listen 127.0.0.1:8080 -artifacts artifacts -data data
 ```
 
-Open `http://localhost:8080/orca/2.3.2-oto34s4/` on the server machine. The default
+Open `http://localhost:8080/` on the server machine. The default
 listener is local only. `-lock upstream.lock.json` selects the lock;
 `-max-body-bytes 536870912` sets the request limit (default 512 MiB, including
 multipart overhead). Config requests are additionally limited to 64 MiB.
@@ -47,7 +47,7 @@ docker run -d --name orca-pi --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -v orca-data:/data orca-pi:local
 ```
 
-Open `http://localhost:8080/orca/2.3.2-oto34s4/` on the Docker host. The Go host
+Open `http://localhost:8080/` on the Docker host. The Go host
 listens on `0.0.0.0:8080` inside the container; the example publishes only on the
 host's loopback interface. For remote browsers, use an **HTTPS reverse proxy**
 that can reach this port and preserves the paths and isolation headers described
@@ -208,8 +208,11 @@ artifact hosting with the API and isolation headers. `internal/overlay.New`
 provides the host-owned shell and scripts, loading unchanged program, data and
 resource objects from the verified artifact handler.
 
-The host serves `/orca/2.3.2-oto34s4/`, `/orca/resources/...`, and
-`/orca/wxwebview-sw.js`. Missing paths return errors, with no HTML app fallback.
+The application opens directly at `/`, without a visible redirect. The versioned
+entry `/orca/2.3.2-oto34s4/` remains compatible. Pristine runtime assets stay under
+that versioned directory, with shared `/orca/resources/...` and
+`/orca/wxwebview-sw.js` routes. `/files.js` aliases pristine installation metadata
+for the upstream loader’s root-relative install bookkeeping. Missing paths return errors, with no HTML app fallback.
 The host shell, scripts and worker wrapper use `Cache-Control: no-store`;
 pristine HTML and the original worker revalidate with `no-cache`.
 Versioned non-HTML assets are immutable for one year; shared paths revalidate.
@@ -238,14 +241,32 @@ requires preserving it before reloading. A failed tab close cannot guarantee
 unsaved work: wait for **Saved on server** before closing.
 
 Native `input[type=file]` requests open **Server files**, honoring `accept`,
-`multiple` and cancellation. Selections download canonical `runtimeName` Files and
-feed the native input's `change` event without uploading them again. Drops retain
-the original Files synchronously and commit each entire batch before invoking
-native Import. Concurrent batches stay FIFO; modal setup, native busy state and
-active imports delay the next batch. An incompatible batch stays on the server
-and can be skipped using **Skip automatic open**; cancelling a picker does not
-cause an automatic dialog loop. A stalled shortcut handoff can be cancelled and
-resumed from the status panel.
+`multiple` and cancellation. The browser has breadcrumbs, **Up**, folders, file
+selection, **Upload**, **Create folder**, **Rename**, **Move** and confirmed
+**Delete** actions. **Move** opens a destination folder browser. Nonempty folder
+deletions explain that children must be moved or deleted first. Duplicate legacy
+display names show their opaque IDs. Errors remain visible; **Refresh** obtains a
+new workspace revision after another device changes the listing. Every successful
+mutation re-lists the folder. Names and folders never change canonical identity.
+
+The persistent **Files** button beside **Saved on server** opens the same browser
+for management, independently of native Import/Open. Its local **Upload** picker
+bypasses native-input interception. Management uploads remain on the server and
+never trigger native Import. Choose filenames in the staged batch before committing.
+
+Drops retain original File objects synchronously, then open the browser to choose
+a destination and edit each filename. **Upload and open** commits the full batch
+before the native bridge receives canonical Files. **Cancel** uploads and opens
+nothing. Concurrent batches remain FIFO; destination browsers, native setup,
+busy state and active imports hold automatic opening. Incompatible committed
+batches remain on the server and can be skipped with **Skip automatic open**.
+A stalled shortcut handoff can be cancelled and resumed from the status panel.
+Selections download canonical `runtimeName` Files without uploading them again.
+Deleting bound files reconciles this tab’s config revision while retaining pending
+edits, removes local bound copies, and prevents old native paths from silently
+creating replacement files. **Download pending files** explicitly preserves conflicted
+output bytes without clearing the conflict; upload them in a fresh tab after reload.
+Concurrent device configuration changes remain conflicts.
 
 Native completed Downloads writes/renames are captured before the original
 browser-download watcher installs. New outputs use POST; bound paths use PUT with
@@ -255,12 +276,34 @@ The worker wrapper keeps transient webview credential/session entries in memory;
 its immutable runtime cache and the pristine webview implementation remain usable.
 
 For a path-mounted HTTPS proxy, strip the external prefix before forwarding and
-open `<prefix>/orca/2.3.2-oto34s4/` directly. Host asset URLs, API requests, webview
-URL resolution and worker resource requests retain that prefix. The origin-root
-`/` redirect does not discover a proxy's external prefix.
+open `<prefix>/` directly. The root shell establishes separate host/API and
+versioned runtime bases. Asset metadata, native resource resolution and workers
+retain that prefix; the visible URL stays at the mounted root. Existing
+`<prefix>/orca/2.3.2-oto34s4/` links also work.
+
+A successful native project Open or acknowledged Save/Save As sets
+`#project=<opaque-file-id>`. Opening that URL in another browser restores the
+server’s saved bytes after config hydration and native startup, through native
+Open (Ctrl+O). Rename (including extension changes) and Move preserve the URL.
+Superseded or cleared links cancel queued opens and discard an older in-flight file selection
+before it reaches native code. Work already handed to native code finishes through
+its own busy/modal lifecycle. Unsaved plate edits do **not**
+survive a reload; imported models and STL exports do not establish saved project
+identity. Native New clears the old identity. A missing/deleted project or content
+fetch failure keeps the requested link and shows **Retry project** and **Clear
+project link**; another project is never substituted automatically.
+
+The pinned bridge has no structured project lifecycle event. As explicitly
+approved, the overlay correlates canonical bound source paths, native titles,
+the native `recent_projects` acknowledgement and busy/modal completion for
+Open/New, and durable content/config acknowledgements for Save/Save As. Identity waits while a save is pending or failed. The pinned
+native Save As writes its chosen Downloads path directly, without a separate
+browser filename dialog; the overlay follows that actual path and users can
+rename/move the canonical result in **Files**. These seams must be revalidated for
+an upstream update. No WASM or loader bytes are modified.
 
 The native bridge is intentionally pinned: it recognizes the program's `Running
-app` post-OnInit marker, sends Ctrl+I through `Module.wxPage.post`, and waits for
+app` post-OnInit marker, sends Ctrl+I (Import) or Ctrl+O (project URL restore) through `Module.wxPage.post`, and waits for
 source reads plus the native busy/modal lifecycle. It does not call an unexported
 open/reload/main function or modify/recompile WASM. Review these seams alongside
 any upstream version change. The build emits upstream diagnostics, including a
@@ -485,13 +528,18 @@ These are focused overlay checks, not the full project suite. Browser fixtures
 start an isolated Go host on an OS-assigned port, block external requests and
 remove their own workspace after shutdown. Early-runtime tests hold API responses
 to prove the startup barrier, failure/retry behavior, filesystem snapshots and
-picker bytes. The native flow completes the real wizard, imports an STL, holds a
-drop upload before acknowledgement, holds the native busy-clear transition, saves
+picker bytes. Folder-browser checks cover management/native modes, local upload
+bypass, chosen destinations/names, cancellation, FIFO, mutation failures, missing
+projects and held-acknowledgement Save As identity. The native flow completes the
+real wizard, imports an STL, holds a drop upload before acknowledgement, holds the native busy-clear transition, saves
 and parses native 3MF meshes, then opens a fresh browser context to verify presets,
-recent projects and further import/save operations. It also exports all objects
+project URL restore after rename/move, native Save As/New/Open identity changes,
+and further import/save operations. It also exports all objects
 through the native File menu and verifies the server-held binary STL. Queue/save
 unit checks cover
 concurrent batches, conditional-write conflicts, failed heads, Retry recovery and
 A→B→A output changes while an acknowledgement is held. No assertion relies on a
-sleep being long enough. Browser diagnostics are written under ignored `.runtime/`;
-remove your own diagnostics after inspection.
+sleep being long enough. To run individual files, use
+`node --test tests/picker.browser.cjs` or `node --test tests/native.browser.cjs`.
+Browser diagnostics are written under ignored `.runtime/`; remove your own
+diagnostics after inspection.

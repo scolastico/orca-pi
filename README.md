@@ -375,7 +375,19 @@ reserves native stems across canonical files and existing Downloads bindings,
 using readable suffixes such as `part (2).3mf` when necessary. This also separates
 same-name selections in different folders and legacy root duplicates. Renames
 create readable aliases; existing bindings remain valid. A long stem is shortened
-only when needed to keep the native path component within 255 UTF-8 bytes.
+only when needed to fit the server's 240-byte display-name limit, including the
+restored native extension and collision suffix. Truncation keeps complete UTF-8
+characters. Suffix growth (including two-digit counters) may shorten the stem
+further; persisted aliases retain their reservations after reload.
+
+Native output formats may replace or append an extension. New output display
+names use the same byte budget at upload, preserving the complete type suffix
+(including `.gcode.3mf` and `.gcode.gz`) and numeric disambiguators when they fit.
+Exact native FS output paths and bindings remain intact, even for older long
+paths. Subsequent Save updates the canonical ID bound to that exact path;
+equal shortened display names never imply shared identity. Ordinary user uploads
+and management renames keep their chosen names and use existing API validation.
+No content bytes are shortened or rewritten.
 
 Hydration retains legacy paths and adds readable aliases before native startup.
 Only exact bound paths in native `recent_projects` are rebased; unrelated config
@@ -712,5 +724,9 @@ concurrent batches, conditional-write conflicts, failed heads, Retry recovery an
 A→B→A output changes while an acknowledgement is held. No assertion relies on a
 sleep being long enough. To run individual files, use
 `node --test tests/picker.browser.cjs` or `node --test tests/native.browser.cjs`.
+The focused readable-name limit regression is
+`node --test tests/native-name-limits.browser.cjs`; it exercises real API output
+extension growth, maximum-length native Import/Ctrl+S for a display rename and
+cross-folder duplicates, then fresh-device project URL reopen/Save and byte fidelity.
 Browser diagnostics are written under ignored `.runtime/`; remove your own
 diagnostics after inspection.

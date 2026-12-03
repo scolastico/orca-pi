@@ -5,9 +5,13 @@ services:
     build: .
     ports:
       - "127.0.0.1:8080:8080"
+    # Printer Link stays private behind this same HTTP/WebSocket listener.
+    # Unicast printer addresses must be reachable from the container network.
     volumes:
       - orca-data:/data
     restart: unless-stopped
+    # Allow helper shutdown and the Go API's graceful request drain.
+    stop_grace_period: 40s
 
 volumes:
   orca-data:

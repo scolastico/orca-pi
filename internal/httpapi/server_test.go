@@ -24,6 +24,23 @@ func setup(t *testing.T, limit int64) (http.Handler, *store.Store) {
 	t.Cleanup(func() { s.Close() })
 	return New(s, http.NotFoundHandler(), limit), s
 }
+func TestPrinterLinkRouteKeepsAPIIsolationHeaders(t *testing.T) {
+	_, workspace := setup(t, 4096)
+	bridge := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(202)
+		io.WriteString(w, r.URL.RawQuery)
+	})
+	h := New(workspace, http.NotFoundHandler(), 4096, bridge)
+	for _, path := range []string{"/api/v1/printer-link?to=printer:80", "/api/v1/printer-link/status"} {
+		result := request(h, "GET", path, nil, nil)
+		if result.Code != 202 || result.Header().Get("Cross-Origin-Embedder-Policy") != "require-corp" || result.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("bridge route: %d %v", result.Code, result.Header())
+		}
+	}
+	if result := request(h, "GET", "/api/v1/config", nil, nil); result.Code != 200 {
+		t.Fatal("existing API route changed")
+	}
+}
 func request(h http.Handler, method, url string, body io.Reader, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, url, body)
 	for k, v := range headers {

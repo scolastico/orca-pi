@@ -2,13 +2,24 @@ const {test}=require('node:test');const assert=require('node:assert/strict');con
 test('webview credential sessions never enter persistent browser caches; immutable runtime caching still works',async()=>{
  const opened=[],imports=[];
  const context={Map,Promise,Response,caches:{open:async name=>{opened.push(name);return {persistent:true}}},importScripts:path=>imports.push(path)};
- context.self=context;context.location={pathname:'/orca/wxwebview-sw.js'};vm.createContext(context);
+ context.self=context;context.location={pathname:'/orca/wxwebview-sw.js',origin:'http://host'};context.URL=URL;context.addEventListener=()=>{};vm.createContext(context);
  vm.runInContext(readFileSync('internal/overlay/web/server-worker.js','utf8'),context);
  const session=await context.caches.open('wxwv-lan');await session.put('login/printer:80',new Response('{"password":"secret"}'));
  assert.equal(await (await session.match('login/printer:80')).text(),'{"password":"secret"}');
  assert.equal(await session.delete('login/printer:80'),true);assert.equal(await session.match('login/printer:80'),undefined);
  assert.deepEqual(opened,[]);assert.equal((await context.caches.open('b3d-runtime')).persistent,true);
  assert.deepEqual(imports,['./pristine-wxwebview-sw.js']);
+});
+
+test('webview bridge survives worker restarts and overrides legacy page messages with mounted wss endpoint',async()=>{
+ const handlers=[];const context={Map,Promise,Response,Request,URL,caches:{open:async()=>({})},location:{pathname:'/mounted/orca/wxwebview-sw.js',origin:'https://host'},importScripts:()=>{},addEventListener:(type,fn)=>{if(type==='message')handlers.push(fn)}};
+ context.self=context;vm.createContext(context);vm.runInContext(readFileSync('internal/overlay/web/server-worker.js','utf8'),context);
+ const cache=await context.caches.open('wxwv-lan');
+ assert.equal(await (await cache.match('bridge')).text(),'wss://host/mounted/api/v1/printer-link');
+ const event={data:{wxwvLanBridge:'ws://localhost:8770/?token=obsolete'}};handlers[0](event);
+ assert.equal(event.data.wxwvLanBridge,'wss://host/mounted/api/v1/printer-link');
+ await cache.put('bridge',new Response('ws://foreign.example'));
+ assert.equal(await (await cache.match('bridge')).text(),'wss://host/mounted/api/v1/printer-link');
 });
 
 test('prefixed webviews fetch native origin-root resources through their host prefix',async()=>{

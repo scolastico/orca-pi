@@ -6,11 +6,12 @@ or native changes are required.
 
 ## Acquire and run
 
-Requirements: Go **1.25+**, Python **3.10+**, and `curl` with Brotli support
+Requirements: Go **1.25+**, Node.js **22+**, Python **3.10+**, and `curl` with Brotli support
 (`curl --version` lists `brotli`). Run from this repository:
 
 ```sh
 python3 scripts/acquire.py --dest artifacts
+python3 scripts/acquire_helper.py
 # Optional verification without starting a listener; also creates an empty workspace.
 go run ./cmd/orca-host -artifacts artifacts -data data -check
 go run ./cmd/orca-host -listen 127.0.0.1:8080 -artifacts artifacts -data data
@@ -62,6 +63,9 @@ downloading and verifying all 3,400 pristine objects. The final Alpine image
 contains the host, lock and full artifact installation, without Python, the Go
 toolchain or a WebAssembly build. Build-time acquisition needs network access;
 container startup only verifies the installed bytes and never downloads them.
+Another locked stage acquires the MIT Printer Link helper source. The runtime
+includes Node.js, ffmpeg for upstream camera handling, and tini to reap child
+processes. Go supervises the private helper; no separate helper port is published.
 BuildKit caches the acquisition stage until its inputs change. Local artifacts,
 workspace data, Git metadata, `node_modules`, caches and test/build outputs are
 excluded from the build context by `.dockerignore`.
@@ -74,6 +78,102 @@ Keep the volume on a local filesystem supporting atomic rename, `fsync` and file
 locks. Run only one host against a given workspace. Back up `manifest.json` and
 `blobs/` together while the host is stopped; see persistence details below.
 Runtime files under `/opt/orca` are separate from user data.
+
+## Container-side Printer Link
+
+The native Device/printer UI uses **`/api/v1/printer-link`** on this server.
+Browsers need no local helper. The host overlay chooses `ws:` or `wss:` from the
+page's scheme, includes a stripped reverse-proxy prefix, and routes the pinned
+control UI, native network worker, embedded printer pages and their WebSockets
+through that endpoint. The webview worker also selects it after a worker restart.
+The WASM, loader and other pristine runtime bytes remain unchanged.
+
+Configure the printer's address in native OrcaSlicer settings, using an address
+reachable **from the container**. For Klipper, select the native Octo/Klipper
+host type and enter, for example, `192.168.1.50:7125` for Moonraker, or the printer's
+HTTP/Mainsail address. Enter credentials/API keys through the native UI as needed;
+its durable config and keyring remain in the server workspace. Bambu printers
+need LAN-only/Developer Mode and the printer's access code, as upstream requires.
+Do not use the browser device's localhost for a remote printer: localhost now
+means the server/container.
+
+Go launches `printer-link/run.mjs`, which uses the helper from
+[slicers.wasm commit 4a94c2b23d6438591fa5b8c198713fadaed437d4](https://github.com/boolean3d/slicers.wasm/tree/4a94c2b23d6438591fa5b8c198713fadaed437d4/helper).
+`scripts/acquire_helper.py` verifies archive SHA-256
+`775115abff234c665cfc4aabbf198b2ce02aef9c90f32abbcdf78e6628f8740b` before extraction;
+`--archive /path/to/cached.tar.gz` reuses exactly the same pinned archive offline.
+The installed helper retains `LICENSE`, `bambu-home/LICENSE`, source comments,
+`README.md`, `DRIVERS.md` and an acquisition `SOURCE.txt`. No npm packages or
+runtime downloads are needed. Local runs can choose `-node /path/to/node` and
+`-printer-link /path/to/printer-link/run.mjs`.
+
+The bridge contract follows upstream helper version **11**:
+
+- One control WebSocket carries native `hello`, `pair`, `allow`, `discover`,
+  `search`, `printers`, Bambu `detect`/`connect`/`disconnect`/`send`,
+  `verify`/`upload`/`print`, and `camera`/`camera_got` messages. Files and camera
+  frames use upstream binary messages. These are upstream operations, not a
+  simulated paired/connected response. Connection errors retain upstream events.
+- A WebSocket with **`?to=host:port`** carries an unmodified binary TCP stream;
+  `binary` subprotocol negotiation is supported. HTTP, printer WebSockets and
+  native TLS run inside this stream. Invalid/public targets and DNS results
+  outside private, loopback and link-local networks are refused. Control-message
+  destinations receive the same local-network validation and DNS pinning.
+- Bambu SSDP/MQTT detection and native LAN connections use the real upstream
+  helper. Its other ready discovery drivers are Moonraker and PrusaLink; vendor
+  stub drivers do not gain support here. Those printers use their native HTTP
+  protocols through the tunnel. Upstream cloud account/box relay features are
+  deliberately not started by this deployment.
+- **`GET /api/v1/printer-link/status`** returns `{"ready":true}` while the helper
+  runs. Startup failure prevents host startup. Unexpected helper exit stops the
+  host with an error; shutdown closes helper connections and its process group.
+
+Pairing belongs to this shared server workspace. The adapter performs a real
+upstream pairing and stores the identity, paired permissions and private bridge
+token in **`/data/printer-link.json`** (0600, atomic/fsynced writes). Go injects a
+separate process-local credential into its loopback connection; browser tokens
+are neither needed nor forwarded. The native one-time control consent remains
+in effect for Bambu move/heat/settings messages. Tokens, codes and upstream
+pairing diagnostics are not logged. Back up the entire data directory, including
+this settings file. Do not copy it into publicly served artifacts.
+
+Administrators may seed this file before startup, or edit it while stopped:
+
+```json
+{
+  "searchHosts": ["192.168.1.50"],
+  "added": [
+    {"kind":"moonraker","host":"192.168.1.50","port":7125,"name":"Voron"},
+    {"kind":"prusalink","host":"192.168.1.60","port":80,"name":"Prusa"}
+  ]
+}
+```
+
+Preserve generated identity/pairing fields when editing an existing file. `added`
+supplies known printer addresses in the helper list; it does not prove a printer
+is connected. `searchHosts` narrows default unicast searches; native Search by IP
+can still request another local address. `discovery:false` disables passive and
+automatic discovery, and `search:false` disables startup/periodic searches;
+explicit native searches still work. These settings are read at startup.
+
+Docker bridge networking usually permits outgoing unicast to a LAN printer but
+does not carry LAN multicast/broadcast SSDP or mDNS. Prefer explicit IP addresses
+when discovery or `.local` names do not work. Routing/firewall rules must allow
+the container to reach the printer's HTTP/Moonraker, MQTT/FTPS and camera ports
+as applicable. Upstream H2 print-by-link additionally needs the printer to reach
+the helper's token-protected ephemeral file shelf inside the container network;
+this image publishes no shelf port, so ordinary NAT alone does not provide that
+return route. Host networking changes that exposure and is not the Compose
+default. No real printer, print job, camera, heating or movement was validated.
+
+WebSocket upgrades require an exact same-origin browser `Origin`; missing/null
+and cross-origin requests are refused. A proxy must preserve `Host` or overwrite
+`X-Forwarded-Host` with the original host, overwrite `X-Forwarded-Proto` with the
+external scheme (`https` for TLS), forward WebSocket upgrades, and strip its path
+prefix. Never append or trust client-supplied forwarded-header values.
+No CORS access is granted. As with the workspace API, enforce authentication at
+the proxy and keep the deployment private: any authorized workspace user can
+reach local network services through this bridge. It is not an internet relay.
 
 To replace a locally built container while keeping configuration and uploaded files:
 
@@ -500,6 +600,33 @@ go vet ./cmd/orca-host ./internal/store ./internal/httpapi ./internal/artifacts 
 go build -o orca-host ./cmd/orca-host
 go run ./cmd/orca-host -artifacts artifacts -data data -check
 ```
+
+Printer Link checks use local protocol fixtures and never send hardware actions:
+
+```sh
+python3 scripts/acquire_helper.py
+go test -race ./internal/printerlink ./internal/httpapi ./internal/overlay
+npm run test:printer-link
+node --test tests/printer-link.browser.cjs
+ORCA_BASE_PATH=/mounted node --test tests/printer-link.browser.cjs
+docker build -t orca-pi:local .
+python3 scripts/smoke_container.py orca-pi:local
+node scripts/smoke_printer_link.cjs orca-pi:local
+```
+
+The focused browser check initializes the pristine runtime, asks its native
+Printer Link UI for the helper handshake, exchanges bytes through its SOCKFS
+network worker, and opens a Moonraker/Mainsail-like webview with HTTP resources,
+WebSocket JSON-RPC and a web worker. It verifies a visible 502 when the printer
+fixture drops HTTP. The built-image smoke repeats it at root and a stripped
+mount, then kills the helper and awaits host/container failure. Under omo, adding
+`--forward` also registers, tests and removes a **Printer Link fixture smoke**
+forward. Both container scripts use `--rm`, a read-only root and `/data` tmpfs;
+their test settings disable automatic network discovery. Helper unit fixtures
+cover actual pairing/permission persistence, local Moonraker discovery, binary
+TCP, failed Bambu detect/connect, origin/credential/destination rejection and
+startup/parent-pipe lifecycle. These checks do not establish real hardware or
+TLS/camera/printing compatibility; ws/wss URL selection also has a unit guard.
 
 Tests use local fixtures, synchronous completion and explicit goroutine joins.
 They cover restart/v1 migration, persistent empty folders, breadcrumbs, selected

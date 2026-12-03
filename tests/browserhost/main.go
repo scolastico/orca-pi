@@ -13,6 +13,7 @@ import (
 	"orca-pi/internal/artifacts"
 	"orca-pi/internal/httpapi"
 	"orca-pi/internal/overlay"
+	"orca-pi/internal/printerlink"
 	"orca-pi/internal/store"
 )
 
@@ -51,7 +52,16 @@ func run() error {
 		return err
 	}
 	defer workspace.Close()
-	handler := httpapi.New(workspace, overlay.New(assets), 512<<20)
+	// Browser fixtures must never discover or contact actual network printers.
+	if err = os.WriteFile(filepath.Join(directory, "printer-link.json"), []byte(`{"discovery":false,"search":false}`), 0600); err != nil {
+		return err
+	}
+	bridge, err := printerlink.Start("node", "printer-link/run.mjs", directory)
+	if err != nil {
+		return err
+	}
+	defer bridge.Close()
+	handler := httpapi.New(workspace, overlay.New(assets), 512<<20, bridge)
 	prefix := os.Getenv("ORCA_BASE_PATH")
 	if prefix != "" {
 		handler = http.StripPrefix(prefix, handler)

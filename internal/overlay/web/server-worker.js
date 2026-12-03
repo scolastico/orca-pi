@@ -3,11 +3,19 @@
  * keyring/configuration state hydrated by the page's server adapter. */
 (function () {
   'use strict';
+  const prefix = self.location.pathname.slice(0, self.location.pathname.lastIndexOf('/orca/'));
+  const bridge = new URL(prefix + '/api/v1/printer-link', self.location.origin);
+  bridge.protocol = bridge.protocol === 'https:' ? 'wss:' : 'ws:';
+  // The native page posts its legacy helper address on every webview setup.
+  // Force the container endpoint before the pristine listener receives it.
+  self.addEventListener('message', event => {
+    if (typeof event.data?.wxwvLanBridge === 'string') event.data.wxwvLanBridge = bridge.href;
+  });
   const open = caches.open.bind(caches), sessions = new Map();
   caches.open = function (name) {
     if (name !== 'wxwv-lan') return open(name);
     return Promise.resolve({
-      async match(key) { return sessions.get(String(key))?.clone(); },
+      async match(key) { return String(key) === 'bridge' ? new Response(bridge.href) : sessions.get(String(key))?.clone(); },
       async put(key, response) { sessions.set(String(key), response.clone()); },
       async delete(key) { return sessions.delete(String(key)); },
     });

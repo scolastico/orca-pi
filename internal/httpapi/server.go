@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"orca-pi/internal/printerlink"
 	"orca-pi/internal/store"
 )
 
@@ -25,7 +26,7 @@ type server struct {
 
 // New accepts a separately owned artifact handler so the host-owned entry shell
 // can later be overlaid without changing program/data/resource bytes.
-func New(workspace *store.Store, artifacts http.Handler, maxBytes int64) http.Handler {
+func New(workspace *store.Store, artifacts http.Handler, maxBytes int64, printerLink ...http.Handler) http.Handler {
 	s := &server{store: workspace, artifacts: artifacts, maxBytes: maxBytes}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
@@ -34,6 +35,10 @@ func New(workspace *store.Store, artifacts http.Handler, maxBytes int64) http.Ha
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
+			if len(printerLink) > 0 && (r.URL.Path == printerlink.Path || strings.HasPrefix(r.URL.Path, printerlink.Path+"/")) {
+				printerLink[0].ServeHTTP(w, r)
+				return
+			}
 			s.api(w, r)
 		} else {
 			artifacts.ServeHTTP(w, r)

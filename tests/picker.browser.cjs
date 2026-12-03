@@ -11,14 +11,14 @@ test('native picker seam offers server files, honors cancel, and returns canonic
  let uploads=0;p.on('request',r=>{if(r.method()==='POST'&&r.url().endsWith('/api/v1/files'))uploads++});
  await p.evaluate(()=>{
   const input=document.createElement('input');input.type='file';input.accept='.stl';input.multiple=true;document.body.appendChild(input);
-  window.pickerResult=new Promise(resolve=>{input.onchange=async()=>resolve({name:input.files[0].name,text:await input.files[0].text()});input.oncancel=()=>resolve('cancel')});input.click();
+  window.pickerResult=new Promise(resolve=>{input.onchange=async()=>resolve({name:'Uploads/'+input.files[0].name,text:new TextDecoder().decode(await input.files[0].arrayBuffer())});input.oncancel=()=>resolve('cancel')});input.click();
  });
  await p.getByRole('dialog',{name:'Server files'}).waitFor();
  await p.getByRole('button',{name:'Folder Parts',exact:true}).click();
- await p.getByRole('button',{name:'Rename picker-check.STL',exact:true}).click();await p.getByLabel('New name',{exact:true}).fill('renamed.STL');await p.getByRole('button',{name:'Apply rename',exact:true}).click();
- await p.getByText('renamed.STL',{exact:true}).waitFor();
+ await p.getByRole('button',{name:'Rename picker-check.STL',exact:true}).click();await p.getByLabel('New name',{exact:true}).fill('renamed.backup');await p.getByRole('button',{name:'Apply rename',exact:true}).click();
+ await p.getByText('renamed.backup',{exact:true}).waitFor();
  await p.locator(`input[data-file-id="${meta.id}"]`).check();await p.getByRole('button',{name:'Open selected'}).click();
- assert.deepEqual(await p.evaluate(()=>pickerResult),{name:meta.runtimeName,text:'mesh bytes'});assert.equal(uploads,0);
+ assert.deepEqual(await p.evaluate(()=>pickerResult),{name:'Uploads/.server/'+meta.id+'/renamed.STL',text:'mesh bytes'});assert.equal(uploads,0);
  await p.evaluate(()=>{const input=document.createElement('input');input.type='file';input.accept='.3mf';window.pickerCancel=new Promise(r=>input.oncancel=()=>r(true));input.click()});
  await p.getByRole('dialog',{name:'Server files'}).waitFor();await p.getByRole('button',{name:'Cancel',exact:true}).click();assert.equal(await p.evaluate(()=>pickerCancel),true);
  }finally{await b.close();await fixture.close()}
@@ -47,7 +47,7 @@ test('incompatible committed drop cancels once, stays recoverable, and does not 
  await p.getByRole('button',{name:'Skip automatic open',exact:true}).click();
  await p.evaluate(()=>{const transfer=new DataTransfer();transfer.items.add(new File(['mesh'],'next.stl'));window.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer}))});
  await p.getByRole('button',{name:'Upload and open',exact:true}).click();
- assert.match(await p.evaluate(()=>receivedFile),/^f_[a-f0-9]+__next\.stl$/);
+ assert.match(await p.evaluate(()=>receivedFile),/^\.server\/f_[a-f0-9]{32}\/next\.stl$/);
  assert.equal(await p.evaluate(()=>importInvocations),2);
  const files=(await (await fetch(origin+'/api/v1/files')).json()).files;assert.equal(files.length,3,'skipping opening must keep all committed bytes');
  }finally{await b.close();await fixture.close()}
@@ -158,12 +158,12 @@ test('Save As keeps prior project URL until the new server identity is acknowled
  const form=new FormData();form.append('files',new File(['saved project'],'part - OrcaSlicer.3mf'));
  const metadata=(await (await fetch(origin+'/api/v1/files',{method:'POST',body:form})).json()).files[0];
  await p.evaluate(async file=>{
-  const w=Module.serverWorkspace;await w.select([file]);Module.print('Running app');
-  w.projectReadClosed('/home/web_user/Uploads/'+file.runtimeName);document.title=file.runtimeName.replace(/\.3mf$/i,'')+' - OrcaSlicer';
+  const w=Module.serverWorkspace;const [selected]=await w.select([file]);window.selectedProjectPath=selected.serverPath;Module.print('Running app');
+  w.projectReadClosed('/home/web_user/'+selectedProjectPath);document.title=selected.name.replace(/\.3mf$/i,'');
  },metadata);
  assert.equal(await p.evaluate(()=>Module.serverWorkspace.projectId),null,'a model 3MF source read/title alone does not establish a native project');
- await p.evaluate(async file=>{const path='/home/web_user/.OrcaSlicer/OrcaSlicer.conf';Module.FS.mkdirTree('/home/web_user/.OrcaSlicer');Module.FS.writeFile(path,new TextEncoder().encode(JSON.stringify({recent_projects:{'001':'/home/web_user/Uploads/'+file.runtimeName}})));await Module.serverWorkspace.flush();Module.serverWorkspace.projectSettled()},metadata);
- await p.waitForFunction(id=>Module.serverWorkspace.projectId===id,metadata.id);
+ await p.evaluate(async file=>{const path='/home/web_user/.OrcaSlicer/OrcaSlicer.conf';Module.FS.mkdirTree('/home/web_user/.OrcaSlicer');Module.FS.writeFile(path,new TextEncoder().encode(JSON.stringify({recent_projects:{'001':'/home/web_user/'+selectedProjectPath}})));await Module.serverWorkspace.flush();Module.serverWorkspace.projectSettled()},metadata);
+ assert.equal(await p.evaluate(()=>Module.serverWorkspace.projectId),metadata.id,'a filename ending in the native application suffix still confirms its exact basename');
  let started;const request=new Promise(resolve=>started=resolve),gate=new Promise(resolve=>release=resolve);
  await context.route('**/api/v1/files',async route=>{if(route.request().method()==='POST'){started();await gate;}await route.continue()});
  await p.evaluate(()=>{Module.serverWorkspace.output('Downloads/part - OrcaSlicer.3mf',new Uint8Array([9]));document.title='part - OrcaSlicer - OrcaSlicer'});await request;
@@ -261,6 +261,6 @@ test('superseded project fetch cannot feed an old input or delay the next native
  await p.evaluate(()=>{window.opened=[];Module.wxRunning=()=>true;Module.wxPage={gl:{},post(packet){if(packet.t!=='keydown')return;const input=document.createElement('input');input.type='file';input.accept='.3mf';input.onchange=()=>opened.push(input.files[0].name);queueMicrotask(()=>input.click())}};Module.print('Running app')});
  await request;await p.evaluate(id=>location.hash='project='+id,z.id);
  await p.waitForFunction(id=>Module.serverWorkspace.imports.queue.at(-1)?.files[0].id===id,z.id);release();
- await p.waitForFunction(()=>opened.length===1);assert.deepEqual(await p.evaluate(()=>opened),[z.runtimeName]);assert.equal(new URL(p.url()).hash,'#project='+z.id);
+ await p.waitForFunction(()=>opened.length===1);assert.deepEqual(await p.evaluate(()=>opened),['.server/'+z.id+'/'+z.name]);assert.equal(new URL(p.url()).hash,'#project='+z.id);
  }finally{release?.();await b.close();await fixture.close()}
 });

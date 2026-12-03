@@ -72,11 +72,11 @@ test('native setup, Import mesh, durable drop and saved project work across inde
  for(const type of ['dragEnter','dragOver','drop'])await drag.send('Input.dispatchDragEvent',{type,x:emptyHomeBox.x+emptyHomeBox.width/2,y:emptyHomeBox.y+emptyHomeBox.height/2,data:{items:[],files:[require('node:path').resolve('.runtime/home-tetra.stl')],dragOperationsMask:1}});
  await page.getByRole('button',{name:'Upload and open',exact:true}).click();await page.waitForFunction(()=>Module.serverWorkspace.imports.length===0&&Module.serverWorkspace.nativeIdle);
  const homeFile=(await (await fetch(origin+'/api/v1/files')).json()).files.find(file=>file.name==='home-tetra.stl');assert.ok(homeFile);
- await page.waitForFunction(name=>document.title.includes(name),homeFile.runtimeName.replace(/\.stl$/,''));console.log('Empty Home drop loaded first native mesh');
+ await page.waitForFunction(name=>document.title.includes(name),homeFile.name.replace(/\.stl$/,''));console.log('Empty Home drop loaded first native mesh');
  const form=new FormData();form.append('files',new File([stl],'native-tetra.stl'));const upload=await fetch(origin+'/api/v1/files',{method:'POST',body:form});assert.equal(upload.status,201);const meta=(await upload.json()).files[0];
  await page.mouse.click(1000,800);await shortcut(page,'i','KeyI',73);await page.getByRole('dialog',{name:'Server files'}).waitFor();
  await page.locator(`input[data-file-id="${meta.id}"]`).check();await page.getByRole('button',{name:'Open selected'}).click();
- await page.waitForFunction(name=>document.title.includes(name),homeFile.runtimeName.replace(/\.stl$/,''));
+ await page.waitForFunction(name=>document.title.includes(name),homeFile.name.replace(/\.stl$/,''));
  await page.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  assert.equal(new URL(page.url()).hash,'');assert.equal(await page.evaluate(()=>Module.serverWorkspace.projectId),null);
  console.log('Native Import title',await page.title());await page.screenshot({path:'.runtime/native-mesh.png'});
@@ -87,7 +87,7 @@ test('native setup, Import mesh, durable drop and saved project work across inde
  await shortcut(page,'s','KeyS',83);
  await page.waitForFunction(()=>Object.keys(Module.serverWorkspace.bindings).some(path=>path.startsWith('Downloads/'))&&!Module.serverWorkspace.pending);
  const outputs=(await (await fetch(origin+'/api/v1/files')).json()).files.filter(file=>file.name.endsWith('.3mf'));
- assert.equal(outputs.length,1);
+ assert.equal(outputs.length,1);assert.equal(outputs[0].name,'home-tetra.3mf');
  assert.equal(new URL(page.url()).hash,'#project='+outputs[0].id);
  assert.equal(await home.evaluate(()=>saveEvents.at(-1)?.defaultPrevented),true);assert.equal(await page.evaluate(()=>saveKeys),1);assert.equal(await page.evaluate(()=>unloadAttempts),0);assert.deepEqual(unexpectedDialogs,[]);
  await page.mouse.click(110,52);await page.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
@@ -101,7 +101,16 @@ models=[ET.fromstring(z.read(n)) for n in z.namelist() if n.endswith('.model')]
 print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in models),'meshes':sum(len(m.findall('.//{*}mesh')) for m in models)}))`],{input:bytes,encoding:'utf8'});
   assert.equal(parsed.status,0,parsed.stderr);return JSON.parse(parsed.stdout);
  }
- assert.deepEqual(meshCounts(project),{triangles:8,meshes:2});console.log('Native mesh verified from saved 3MF');
+ function objectNames(bytes){
+  const {spawnSync}=require('node:child_process');
+  const result=spawnSync('python3',['-c',`import io,sys,zipfile,json,xml.etree.ElementTree as ET
+z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()))
+root=ET.fromstring(z.read('Metadata/model_settings.config'))
+print(json.dumps(sorted(m.attrib['value'] for m in root.findall('./object/metadata') if m.attrib.get('key')=='name')))`],{input:bytes,encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
+ }
+ assert.deepEqual(meshCounts(project),{triangles:8,meshes:2});
+ assert.deepEqual(objectNames(project),['home-tetra.stl','native-tetra.stl']);console.log('Native mesh and readable object names verified from saved 3MF');
  let downloads=0;page.on('download',()=>downloads++);
  let releaseUpload,uploadStarted;const uploadGate=new Promise(resolve=>releaseUpload=resolve),started=new Promise(resolve=>uploadStarted=resolve);
  await context.route('**/api/v1/files*',async route=>{
@@ -145,7 +154,7 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
  await other.addInitScript(()=>{window.saveEvents=[];window.addEventListener('keydown',e=>{if(e.code==='KeyS')saveEvents.push(e)},true)});
  await other.goto(origin+entry+'#project='+outputs[0].id);await other.waitForFunction(()=>Module.serverWorkspace?.nativeReady);
  assert.equal(await other.evaluate(path=>Module.FS.readFile('/home/web_user/'+path).length,'Downloads/'+outputs[0].name),saved.length);
- await other.waitForFunction(name=>document.title.includes(name),outputs[0].name.replace(/\.3mf$/,''));
+ await other.waitForFunction(()=>document.title==='Moved project');
  await other.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  await other.mouse.click(1000,800);await shortcut(other,'i','KeyI',73);
  await other.getByRole('dialog',{name:'Server files'}).waitFor();await other.locator(`input[data-file-id="${dropped.id}"]`).check();await other.getByRole('button',{name:'Open selected'}).click();
@@ -197,7 +206,66 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
  assert.equal(await other.evaluate(()=>Module.serverWorkspace.pending),true);
  const warning=other.waitForEvent('dialog').then(async dialog=>{assert.equal(dialog.type(),'beforeunload');await dialog.dismiss()});await Promise.all([warning,other.evaluate(()=>location.reload())]);
  releasePending();await other.evaluate(()=>Module.serverWorkspace.flush());
+ // The pinned save dialog has a flat Downloads namespace. Duplicate native
+ // basenames need readable reservations as well as private import directories.
+ const twins=await other.evaluate(async bytes=>{
+  const w=Module.serverWorkspace, result=[];
+  for(const name of ['Left','Right']){
+   let view=await w.folder();const folder=await w.mutate('folders',null,{parentId:'root',name},view.etag);
+   view=await w.folder(folder.id);
+   const [model]=await w.upload([new File([bytes],'twin.stl')],{parentId:folder.id,etag:view.etag});
+   result.push({folder,model});
+  }
+  await w.imports.enqueue(result.map(item=>item.model),{committed:true});return result;
+ },stl);
+ // Native asks whether a multi-file import should become one multipart object.
+ // Wait for that dialog above its progress window, then choose separate objects.
+ await other.waitForFunction(()=>[...document.querySelectorAll('.window.decorated')].filter(e=>e.style.display!=='none'&&e.getBoundingClientRect().width>0).length===2);
+ await other.mouse.click(902,591);
+ await other.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
+ await other.mouse.click(1000,800);
+ const twinBatchWrite=other.waitForResponse(response=>response.url().endsWith('/files/'+outputs[0].id+'/content')&&response.request().method()==='PUT'&&response.status()===200);
+ await shortcut(other,'s','KeyS',83);await twinBatchWrite;
+ await other.waitForFunction(()=>!document.title.startsWith('*')&&!Module.serverWorkspace.pending);
+ await other.evaluate(()=>Module.serverWorkspace.flush());
+ const twinSaved=Buffer.from(await (await fetch(origin+'/api/v1/files/'+outputs[0].id+'/content')).arrayBuffer());
+ assert.deepEqual(meshCounts(twinSaved),{triangles:24,meshes:6});
+ assert.deepEqual(objectNames(twinSaved).filter(name=>name.startsWith('twin')),['twin (2).stl','twin.stl']);
+ const twinPaths=await other.evaluate(ids=>Object.entries(Module.serverWorkspace.bindings).filter(([path,id])=>ids.includes(id)&&path.startsWith('Uploads/.server/')),twins.map(item=>item.model.id));
+ assert.equal(twinPaths.length,2);assert.deepEqual(twinPaths.map(([path])=>path.split('/').at(-1)),['twin.stl','twin (2).stl']);
+ const projects=await other.evaluate(async({twins,bytes})=>{
+  const w=Module.serverWorkspace,result=[];
+  for(const item of twins){const view=await w.folder(item.folder.id);const [project]=await w.upload([new File([new Uint8Array(bytes)],'Twin.3mf')],{parentId:item.folder.id,etag:view.etag});result.push(project)}
+  return result;
+ },{twins,bytes:[...twinSaved]});
+ async function openTwin(file){
+  await other.evaluate(file=>Module.serverWorkspace.imports.enqueue([file],{committed:true,project:true}),file);
+  await other.waitForFunction(id=>Module.serverWorkspace.nativeIdle&&Module.serverWorkspace.projectId===id,file.id);
+ }
+ await openTwin(projects[0]);assert.equal((await other.title()).replace(/ - OrcaSlicer$/,''),'Twin');
+ await openTwin(projects[1]);assert.equal((await other.title()).replace(/ - OrcaSlicer$/,''),'Twin (2)');
+ assert.equal(new URL(other.url()).hash,'#project='+projects[1].id);
+ const beforeFirst=Buffer.from(await (await fetch(origin+'/api/v1/files/'+projects[0].id+'/content')).arrayBuffer());
+ await other.evaluate(file=>Module.serverWorkspace.imports.enqueue([file],{committed:true}),twins[0].model);
+ await other.waitForFunction(()=>Module.serverWorkspace.nativeIdle&&document.title.startsWith('*'));
+ const twinWrite=other.waitForResponse(response=>response.url().endsWith('/files/'+projects[1].id+'/content')&&response.request().method()==='PUT'&&response.status()===200);
+ await other.mouse.click(1000,800);await shortcut(other,'s','KeyS',83);await twinWrite;await other.evaluate(()=>Module.serverWorkspace.flush());
+ assert.deepEqual(Buffer.from(await (await fetch(origin+'/api/v1/files/'+projects[0].id+'/content')).arrayBuffer()),beforeFirst);
+ assert.deepEqual(meshCounts(Buffer.from(await (await fetch(origin+'/api/v1/files/'+projects[1].id+'/content')).arrayBuffer())),{triangles:28,meshes:7});
  await fresh.close();
+ const last=await localContext(browser,origin,{viewport:{width:1440,height:1000}}),reloaded=await last.newPage();
+ await reloaded.goto(origin+entry+'#project='+projects[1].id);
+ await reloaded.waitForFunction(id=>Module.serverWorkspace?.nativeIdle&&Module.serverWorkspace.projectId===id,projects[1].id);
+ assert.equal((await reloaded.title()).replace(/ - OrcaSlicer$/,''),'Twin (2)');
+ await reloaded.evaluate(file=>Module.serverWorkspace.imports.enqueue([file],{committed:true}),twins[1].model);
+ await reloaded.waitForFunction(()=>Module.serverWorkspace.nativeIdle&&document.title.startsWith('*'));
+ const reloadedWrite=reloaded.waitForResponse(response=>response.url().endsWith('/files/'+projects[1].id+'/content')&&response.request().method()==='PUT'&&response.status()===200);
+ await reloaded.mouse.click(1000,800);await shortcut(reloaded,'s','KeyS',83);await reloadedWrite;await reloaded.evaluate(()=>Module.serverWorkspace.flush());
+ assert.deepEqual(Buffer.from(await (await fetch(origin+'/api/v1/files/'+projects[0].id+'/content')).arrayBuffer()),beforeFirst);
+ assert.deepEqual(meshCounts(Buffer.from(await (await fetch(origin+'/api/v1/files/'+projects[1].id+'/content')).arrayBuffer())),{triangles:32,meshes:8});
+ assert.equal(new URL(reloaded.url()).hash,'#project='+projects[1].id);
+ console.log('Duplicate native selections and sequential same-name project opens retain canonical IDs through fresh-context Save');
+ await last.close();
 
  }finally{releasePending?.();if(browser.contexts()[0]?.pages()[0])await browser.contexts()[0].pages()[0].screenshot({path:'.runtime/native-final.png'});fs.writeFileSync('.runtime/native-flow.log',log.join('\n'));await browser.close();await fixture.close();}
 });

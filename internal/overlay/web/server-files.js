@@ -76,9 +76,15 @@
   async function feed(input, metadata, claim) {
     const files = await workspace.select(metadata);
     if (claim && !claim.current()) throw Object.assign(new Error('Superseded project Open'), { cancelled: true });
-    const transfer = new DataTransfer(); files.forEach(file => transfer.items.add(file));
-    input.files = transfer.files;
-    awaitingReads = { remaining: new Set(files.map(file => '/home/web_user/Uploads/' + file.name)), requireBusy: files.some(file => /\.(stl|3mf|obj|amf|step|stp|svg|gcode)$/i.test(file.name)), sawBusy: nativeBusy(), complete: () => { claim?.complete(); if (claim?.project) workspace.projectOpenFinished?.(); } };
+    // The pinned picker consumes only name and arrayBuffer, and joins name to
+    // Uploads. Its upstream folder bridge uses this same interface for paths.
+    // File/DataTransfer sanitize slashes, so supply the supported list directly.
+    const picked = files.map(file => {
+      Module.FS.mkdirTree('/home/web_user/' + file.serverPath.slice(0, file.serverPath.lastIndexOf('/')));
+      return { name: file.serverPath.slice('Uploads/'.length), size: file.size, arrayBuffer: () => file.arrayBuffer() };
+    });
+    Object.defineProperty(input, 'files', { configurable: true, value: picked });
+    awaitingReads = { remaining: new Set(files.map(file => '/home/web_user/' + file.serverPath)), requireBusy: files.some(file => /\.(stl|3mf|obj|amf|step|stp|svg|gcode)$/i.test(file.name)), sawBusy: nativeBusy(), complete: () => { claim?.complete(); if (claim?.project) workspace.projectOpenFinished?.(); } };
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
   async function pick(input) {

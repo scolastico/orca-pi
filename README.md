@@ -361,7 +361,33 @@ nothing. Concurrent batches remain FIFO; destination browsers, native setup,
 busy state and active imports hold automatic opening. Incompatible committed
 batches remain on the server and can be skipped with **Skip automatic open**.
 A stalled shortcut handoff can be cancelled and resumed from the status panel.
-Selections download canonical `runtimeName` Files without uploading them again.
+Selections download canonical bytes without uploading them again. Native Files
+use readable display basenames in private `Uploads/.server/<id>/` directories;
+the pinned picker's existing `name`/`arrayBuffer()` interface accepts these paths.
+Unicode and spaces survive. The immutable `runtimeName` remains an API/legacy
+field and supplies the original file type after an extension-changing display
+rename; native accept filters use that type too.
+
+Native Save As writes into a flat Downloads directory. The overlay therefore
+reserves native stems across canonical files and existing Downloads bindings,
+using readable suffixes such as `part (2).3mf` when necessary. This also separates
+same-name selections in different folders and legacy root duplicates. Renames
+create readable aliases; existing bindings remain valid. A long stem is shortened
+only when needed to keep the native path component within 255 UTF-8 bytes.
+
+Hydration retains legacy paths and adds readable aliases before native startup.
+Only exact bound paths in native `recent_projects` are rebased; unrelated config
+values, canonical records, IDs, folders and uploaded/project bytes stay intact.
+Historical generated output basenames are recognized through an existing
+Downloads binding and an exact known runtime stem with its legacy Uploads binding.
+That provenance is followed through repeated prefixes. Unknown prefix-like user
+names are retained. New outputs record a readable alias so deliberate prefix-like
+names cannot be mistaken for this legacy bug later. Existing object labels inside
+opaque project archives are not rewritten. Migration uses conditional config
+writes; startup waits for acknowledgement, and a failed write retains pending
+state for Retry. Live aliases follow the latest local bytes; older server
+acknowledgements cannot revert newer queued edits. Selection revalidates canonical
+revisions across content reads and binding acknowledgement before supplying bytes.
 Deleting bound files reconciles this tab’s config revision while retaining pending
 edits, removes local bound copies, and prevents old native paths from silently
 creating replacement files. **Download pending files** explicitly preserves conflicted
@@ -470,8 +496,9 @@ Root is the reserved, immutable folder `{"id":"root","parentId":"","name":""}`.
 Every other folder has a stable opaque `d_<opaque>` ID, a nonempty `name` and an
 explicit `parentId` equal to `root` or another folder ID. Every file has a stable
 opaque `f_<opaque>` ID and an explicit `parentId`. IDs are never filesystem paths;
-display names and parent relationships never change physical blob paths or native
-`runtimeName`/`fileBindings`. Clients must treat IDs and revisions as opaque.
+display names and parent relationships never change physical blob paths or
+`runtimeName`. Existing `fileBindings` remain usable; the overlay may add readable
+native aliases after a display rename. Clients must treat IDs and revisions as opaque.
 Empty folders persist. Version-one workspaces upgrade automatically on open;
 all existing files remain at root with unchanged IDs, names, bytes and bindings,
 including existing duplicate file names. Newer manifests require the newer host.
@@ -662,8 +689,13 @@ real wizard, imports an STL, holds a drop upload before acknowledgement, holds t
 and parses native 3MF meshes, then opens a fresh browser context to verify presets,
 project URL restore after rename/move, native Save As/New/Open identity changes,
 and further import/save operations. It also exports all objects
-through the native File menu and verifies the server-held binary STL. Queue/save
-unit checks cover
+through the native File menu and verifies the server-held binary STL. Native
+checks cover readable native object names, simultaneous same-name model imports,
+sequential same-name project opens, independent canonical writes and a fresh-context
+reload/Save. Hydration checks preserve legacy byte aliases and unrelated recent
+entries and hold native startup through a failed/retried migration acknowledgement.
+Unit regressions cover Unicode, collision suffixes, legacy prefix provenance and
+deliberate prefix-like user names. Queue/save unit checks cover
 concurrent batches, conditional-write conflicts, failed heads, Retry recovery and
 A→B→A output changes while an acknowledgement is held. No assertion relies on a
 sleep being long enough. To run individual files, use

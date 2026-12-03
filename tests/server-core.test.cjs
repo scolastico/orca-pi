@@ -62,6 +62,7 @@ test('accept recognizes case-insensitive extensions and MIME wildcards',()=>{
  assert.equal(matchesAccept({name:'part.obj'},'.stl,.3mf'),false);
  assert.equal(matchesAccept({name:'photo.png'},'image/*'),true);
  assert.equal(matchesAccept({name:'part.stl'},'model/stl'),true);
+ assert.equal(matchesAccept({name:'display.backup',runtimeName:'f_one__part.STL'},'.stl'),true);
 });
 
 test('server selection binds canonical names without re-uploading picker writes',async()=>{
@@ -69,13 +70,14 @@ test('server selection binds canonical names without re-uploading picker writes'
  const metadata={id:'f_one',name:'part.stl',runtimeName:'f_one__part.stl',size:4,sha256:'abc',modifiedAt:'2026-12-02T00:00:00Z'};
  const w=new Workspace({fetch:async(url,init)=>{
   if(url.endsWith('/config'))return init?reply({revision:'config-1'},'"config-1"'):reply(empty);
+  if(url.endsWith('/files'))return reply({files:[metadata]});
   if(init){fileWrites++;throw Error('must not upload server selection')}
   return new Response(bytes,{headers:{ETag:'"sha256-abc"'}});
  }});
  await w.hydrate(async()=>{});const files=await w.select([metadata]);
- assert.equal(files[0].name,'f_one__part.stl');assert.equal(await files[0].text(),'mesh');
- w.output('Uploads/f_one__part.stl',bytes);await w.flush();
- assert.equal(fileWrites,0);assert.equal(w.bindings['Uploads/f_one__part.stl'],'f_one');
+ assert.equal(files[0].name,'part.stl');assert.equal(await files[0].text(),'mesh');
+ w.output(files[0].serverPath,bytes);await w.flush();
+ assert.equal(fileWrites,0);assert.equal(w.bindings[files[0].serverPath],'f_one');
 });
 
 test('completed new output is durable before binding save; replacement preserves canonical ID and ETag',async()=>{
@@ -169,6 +171,7 @@ test('output returning to acknowledged bytes survives a newer in-flight save',as
  const started=deferred(),ack=deferred(),writes=[];
  const w=new Workspace({fetch:async(url,init)=>{
   if(url.endsWith('/config'))return init?reply(empty,'"config-1"'):reply({...empty,fileBindings:{'Downloads/project.3mf':'project'}});
+  if(url.endsWith('/files'))return reply({files:[{id:'project',name:'project.3mf',runtimeName:'project__project.3mf'}]});
   if(!init)return new Response(new Uint8Array([1]),{headers:{ETag:'"a"'}});
   writes.push([...init.body]);if(writes.length===1){started.resolve();await ack.promise;}
   return reply({id:'project'},'"version-'+writes.length+'"');
@@ -202,6 +205,7 @@ test('pending output comparison follows canonical identity across runtime path a
  const started=deferred(),ack=deferred(),writes=[];
  const w=new Workspace({fetch:async(url,init)=>{
   if(url.endsWith('/config'))return init?reply(empty,'"config-1"'):reply({...empty,fileBindings:{'Downloads/project.3mf':'project','Uploads/project__project.3mf':'project'}});
+  if(url.endsWith('/files'))return reply({files:[{id:'project',name:'project.3mf',runtimeName:'project__project.3mf'}]});
   if(!init)return new Response(new Uint8Array([1]),{headers:{ETag:'"a"'}});
   writes.push([...init.body]);if(writes.length===1){started.resolve();await ack.promise;}
   return reply({id:'project'},'"version-'+writes.length+'"');
@@ -235,6 +239,7 @@ test('bound deletion reconciles only its config revision and preserves pending e
    puts.push(JSON.parse(init.body));configVersion++;return reply(empty,'"config-'+configVersion+'"');
   }
   if(init?.method==='DELETE'){started.resolve();await gate.promise;deleted=true;configVersion++;return new Response(null,{status:204})}
+  if(url.endsWith('/files'))return reply({files:[{id:'f_one',name:'part.stl',runtimeName:'f_one__part.stl'}]});
   return new Response('mesh',{headers:{ETag:'"content-0"'}});
  }});
  await w.hydrate(async()=>{});
@@ -249,6 +254,7 @@ test('deletion never silently adopts an unrelated device config revision',async(
  const w=new Workspace({fetch:async(url,init)=>{
   if(init?.method==='DELETE'){deleted=true;return new Response(null,{status:204})}
   if(url.endsWith('/config'))return reply({...empty,storage:deleted?{remote:'changed'}:{},fileBindings:deleted?{}:{'Uploads/part.stl':'f_one'}},deleted?'"config-2"':'"config-0"');
+  if(url.endsWith('/files'))return reply({files:[{id:'f_one',name:'part.stl',runtimeName:'f_one__part.stl'}]});
   return new Response('mesh',{headers:{ETag:'"content"'}});
  }});
  await w.hydrate(async()=>{});await assert.rejects(w.remove('files','f_one','"workspace-1"'),/conflict/i);
@@ -269,6 +275,7 @@ test('deleted bound paths cannot silently recreate a canonical file on native Sa
   if(init?.method==='DELETE'){deleted=true;return new Response(null,{status:204})}
   if(url.endsWith('/config'))return reply({...empty,fileBindings:deleted?{}:{'Downloads/project.3mf':'f_one'}},deleted?'"config-1"':'"config-0"');
   if(init?.method==='POST'){posts++;return reply({files:[{id:'replacement'}]})}
+  if(url.endsWith('/files'))return reply({files:[{id:'f_one',name:'project.3mf',runtimeName:'f_one__project.3mf'}]});
   return new Response('project',{headers:{ETag:'"content"'}});
  }});
  await w.hydrate(async()=>{});await w.remove('files','f_one','"workspace-1"');

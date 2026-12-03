@@ -24,9 +24,11 @@
     history.replaceState(history.state, '', location.pathname + location.search + (hash ? '#' + hash : ''));
   }
   function stem(path) { return path.split('/').pop().replace(/\.3mf$/i, ''); }
-  function titleStem() {
-    const title = document.title.replace(/^\*/, ''), suffix = title.lastIndexOf(' - OrcaSlicer');
-    return suffix < 0 ? title : title.slice(0, suffix);
+  function titleMatches(name) {
+    const title = document.title.replace(/^\*/, '');
+    // The pinned program emits both forms. Match a known basename before
+    // interpreting its optional application suffix, which can be user text too.
+    return title === name || title === name + ' - OrcaSlicer';
   }
   function recentProject(path) {
     try {
@@ -36,10 +38,10 @@
   }
   workspace.projectSettled = () => {
     if (!workspace.nativeReady || workspace.nativeBlocked() || workspace.pending || workspace.error) return;
-    const title = document.title, current = titleStem();
-    if (candidate && current === stem(candidate.path) && (!candidate.source || recentProject(candidate.path))) {
-      identity(candidate.id, current);
-    } else if (title !== lastTitle && id && current !== activeStem) {
+    const title = document.title;
+    if (candidate && titleMatches(stem(candidate.path)) && (!candidate.source || recentProject(candidate.path))) {
+      identity(candidate.id, stem(candidate.path));
+    } else if (title !== lastTitle && id && !titleMatches(activeStem)) {
       // A different native project, including Untitled, invalidates the old URL.
       identity(null);
     }

@@ -75,6 +75,20 @@
     for (let i = 0; i < bytes.length; i += 32768) binary += String.fromCharCode(...bytes.subarray(i, i + 32768));
     return btoa(binary);
   }
+  function recentBytes(path, bytes) {
+    if (path !== HOME + '/.OrcaSlicer/OrcaSlicer.conf') return bytes;
+    try {
+      const config = JSON.parse(new TextDecoder().decode(bytes));
+      let changed = false;
+      for (const [key, value] of Object.entries(config.recent_projects || {})) {
+        if (typeof value !== 'string' || !value.startsWith(HOME + '/')) continue;
+        const next = workspace.pathAliases.get(value.slice(HOME.length + 1));
+        if (next && HOME + '/' + next !== value) { config.recent_projects[key] = HOME + '/' + next; changed = true; }
+      }
+      if (changed) { workspace.needsMigration = true; return new TextEncoder().encode(JSON.stringify(config)); }
+    } catch (_) { /* Unknown native configuration formats remain untouched. */ }
+    return bytes;
+  }
   function snapshot() {
     const FS = Module.FS, files = [];
     function walk(path) {
@@ -85,7 +99,7 @@
       if (FS.isDir(stat.mode)) {
         for (const name of FS.readdir(path)) if (name !== '.' && name !== '..') walk(path + '/' + name);
       } else if (FS.isFile(stat.mode)) {
-        files.push({ path: path.slice(HOME.length + 1), dataBase64: base64(FS.readFile(path)), mode: stat.mode & 511, mtimeMs: Math.trunc(Number(stat.mtime)) });
+        files.push({ path: path.slice(HOME.length + 1), dataBase64: base64(recentBytes(path, FS.readFile(path))), mode: stat.mode & 511, mtimeMs: Math.trunc(Number(stat.mtime)) });
       }
     }
     for (const root of ROOTS) walk(HOME + '/' + root);
@@ -96,7 +110,7 @@
     function write(path, bytes, mode, mtimeMs) {
       path = HOME + '/' + path;
       FS.mkdirTree(path.slice(0, path.lastIndexOf('/')));
-      FS.writeFile(path, bytes);
+      FS.writeFile(path, recentBytes(path, bytes));
       if (mode !== undefined) FS.chmod(path, mode);
       if (mtimeMs !== undefined) FS.utime(path, mtimeMs, mtimeMs);
     }
@@ -105,7 +119,22 @@
   }
   function observeFilesystem() {
     const FS = Module.FS;
+    let syncingAliases = false;
     workspace.snapshot = snapshot;
+    workspace.syncAliases = (id, bytes) => {
+      // Native recents can reopen any persisted alias without a server picker.
+      // Keep those live files current without manufacturing native save events.
+      syncingAliases = true;
+      try {
+        for (const [relative, bound] of Object.entries(workspace.bindings)) {
+          if (bound !== id) continue;
+          const path = HOME + '/' + relative;
+          let stat;
+          try { stat = FS.lstat(path); } catch (error) { if (error.errno === 44) continue; throw error; }
+          if (FS.isFile(stat.mode)) FS.writeFile(path, bytes);
+        }
+      } finally { syncingAliases = false; }
+    };
     workspace.removeLocalFiles = paths => {
       for (const relative of paths) {
         const path = HOME + '/' + relative;
@@ -114,6 +143,7 @@
       }
     };
     function completed(path) {
+      if (syncingAliases) return;
       if (configPath(path) && !transient(path)) workspace.changed();
       if (typeof path !== 'string' || !path.startsWith(HOME + '/') || transient(path)) return;
       const relative = path.slice(HOME.length + 1);
@@ -155,8 +185,15 @@
       if (hydrating) return;
       hydrating = true; status('pending', 'Loading server workspace…');
       try {
-        await workspace.hydrate(restore);
-        observeFilesystem(); startupRetry = null;
+        if (!workspace.hydrated) {
+          await workspace.hydrate(restore);
+          observeFilesystem();
+          if (workspace.needsMigration) workspace.changed();
+        }
+        // A failed migration retains its pending snapshot and startup barrier.
+        // Retry acknowledges that same write before allowing native main().
+        if (workspace.error) await workspace.retry(); else await workspace.flush();
+        startupRetry = null;
         Module.removeRunDependency('server-state');
       } catch (error) {
         status('error', 'Startup blocked: ' + error.message + '. Retry server connection.');

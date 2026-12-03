@@ -29,7 +29,7 @@
     png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml', gcode: 'text/plain' };
   function matchesAccept(file, accept) {
     if (!accept || accept === '*/*') return true;
-    const name = file.name.toLowerCase(), type = file.type || types[name.split('.').pop()] || 'application/octet-stream';
+    const name = (file.runtimeName || file.name).toLowerCase(), type = file.type || types[name.split('.').pop()] || 'application/octet-stream';
     return accept.split(',').some(item => {
       item = item.trim().toLowerCase();
       return item.startsWith('.') ? name.endsWith(item) : item.endsWith('/*') ? type.startsWith(item.slice(0, -1)) : type === item;
@@ -40,6 +40,7 @@
       this.fetch = fetch; this.status = status; this.base = base;
       this.hydrated = false; this.revision = null; this.generation = 0; this.saved = 0;
       this.deletedPaths = new Set(); this.bindings = {}; this.contentTags = new Map(); this.contents = new Map(); this.outputs = []; this.outputAcks = [];
+      this.catalog = new Map(); this.pathAliases = new Map(); this.nativeNames = new Map();
       this.storage = memoryStorage(() => this.changed());
       this.snapshot = () => [];
       this.error = null; this.running = null;
@@ -58,15 +59,36 @@
       const response = await this.request('/config');
       const snapshot = await response.json(), revision = response.headers.get('ETag');
       if (!revision || !Array.isArray(snapshot.files) || !snapshot.storage || !snapshot.fileBindings) throw new Error('Invalid server configuration snapshot');
+      const downloads = new Map();
       const contents = await Promise.all(Object.entries(snapshot.fileBindings).map(async ([path, id]) => {
-        const r = await this.request('/files/' + encodeURIComponent(id) + '/content');
-        return { path, id, bytes: new Uint8Array(await r.arrayBuffer()), etag: r.headers.get('ETag') };
+        // All aliases must hydrate from the same exact content revision, even
+        // when another device saves while startup requests are in flight.
+        if (!downloads.has(id)) downloads.set(id, (async () => {
+          const r = await this.request('/files/' + encodeURIComponent(id) + '/content');
+          return { bytes: new Uint8Array(await r.arrayBuffer()), etag: r.headers.get('ETag') };
+        })());
+        return { path, id, ...await downloads.get(id) };
       }));
+      // Retain every legacy alias. New aliases move identity into a private
+      // directory so the native application's basename is the display name.
+      this.bindings = { ...snapshot.fileBindings };
+      if (contents.length) {
+        await this.list();
+        for (const content of [...contents]) {
+          const file = this.catalog.get(content.id);
+          if (!file) throw new Error('Bound server file is missing');
+          const path = this.nativePath(file);
+          this.pathAliases.set(content.path, path);
+          if (!this.bindings[path]) {
+            this.bindings[path] = file.id;
+            contents.push({ ...content, path }); this.needsMigration = true;
+          }
+        }
+      }
       // All requests must succeed before applying any state or releasing startup.
       await restore(snapshot, contents);
       for (const key of Object.keys(this.storage)) this.storage.removeItem(key);
       for (const [key, value] of Object.entries(snapshot.storage)) this.storage.setItem(key, value);
-      this.bindings = { ...snapshot.fileBindings };
       for (const content of contents) { this.contentTags.set(content.id, content.etag); this.contents.set(content.id, content.bytes); }
       this.revision = revision; this.hydrated = true;
       this.status('saved', 'Server workspace loaded');
@@ -119,10 +141,12 @@
       this.imports?.pump();
     }
     async list(accept = '') {
-      // MIME wildcards are handled on the page; the API accepts extension filters.
-      const filter = accept.split(',').every(s => s.trim().startsWith('.')) ? '?accept=' + encodeURIComponent(accept) : '';
-      const response = await this.request('/files' + filter);
-      return (await response.json()).files.filter(file => matchesAccept(file, accept));
+      // API display-name filters cannot describe an extension-changing rename.
+      // Native type is the immutable runtime extension, also for MIME wildcards.
+      const response = await this.request('/files');
+      const files = (await response.json()).files;
+      for (const file of files) this.catalog.set(file.id, file);
+      return files.filter(file => matchesAccept(file, accept));
     }
     async folder(id = 'root', accept = '') {
       const response = await this.request('/folders/' + encodeURIComponent(id));
@@ -180,18 +204,81 @@
       return (await response.json()).files;
     }
     async select(files) {
-      const selected = await Promise.all(files.map(async file => {
+      await this.flush();
+      // Refresh provenance as well as display names. Another device may have
+      // renamed/moved a record since this tab hydrated its bindings.
+      const current = new Map((await this.list()).map(file => [file.id, file]));
+      const versions = new Map(this.contentTags);
+      const selected = await Promise.all(files.map(async selection => {
+        const file = current.get(selection.id);
+        if (!file) throw new Error('Selected server file is missing or deleted');
         const response = await this.request('/files/' + encodeURIComponent(file.id) + '/content');
         const bytes = await response.arrayBuffer();
         return { file, bytes, etag: response.headers.get('ETag') };
       }));
-      for (const {file, etag, bytes} of selected) {
-        this.bindings['Uploads/' + file.runtimeName] = file.id;
+      // Do not install a fetched revision over a newer local native write.
+      if (selected.some(({file}) => this.contentTags.get(file.id) !== versions.get(file.id)) ||
+          this.outputs.some(output => selected.some(({file}) => this.bindings[output.path] === file.id))) {
+        await this.flush(); return this.select(files);
+      }
+      for (const selection of selected) {
+        const {file, etag, bytes} = selection;
+        this.catalog.set(file.id, file);
+        selection.path = this.nativePath(file);
+        this.bindings[selection.path] = file.id;
         this.contentTags.set(file.id, etag);
         this.contents.set(file.id, new Uint8Array(bytes));
+        this.syncAliases?.(file.id, new Uint8Array(bytes));
       }
       if (selected.length) { this.changed(); await this.flush(); }
-      return selected.map(({file, bytes}) => new File([bytes], file.runtimeName, { type: types[file.runtimeName.split('.').pop().toLowerCase()] || 'application/octet-stream' }));
+      // Binding acknowledgement can also drain native writes. Revalidate at
+      // this last await before handing immutable File bytes to the picker.
+      if (selected.some(({file, etag, path}) => this.contentTags.get(file.id) !== etag || this.nativePath(file) !== path)) return this.select(files);
+      return selected.map(({file, bytes, path}) => {
+        const selected = new File([bytes], path.split('/').pop(), { type: types[file.runtimeName.split('.').pop().toLowerCase()] || 'application/octet-stream' });
+        Object.defineProperty(selected, 'serverPath', { value: path });
+        return selected;
+      });
+    }
+    nativeName(file, seen = new Set()) {
+      const extension = name => /\.[^.]*$/.exec(name)?.[0] || '';
+      const stem = name => name.slice(0, name.length - extension(name).length);
+      let name = file.name;
+      // An ID-shaped user filename alone is never migration evidence. Only a
+      // historical output binding AND an exact known runtime stem qualify.
+      const readableAlias = 'Uploads/.server/' + file.id + '/' + name;
+      if (!seen.has(file.id) && this.bindings[readableAlias] !== file.id && this.bindings['Downloads/' + name] === file.id) {
+        seen.add(file.id);
+        const source = [...this.catalog.values()].find(source => source.id !== file.id &&
+          this.bindings['Uploads/' + source.runtimeName] === source.id && stem(source.runtimeName) === stem(name));
+        if (source) name = stem(this.nativeName(source, seen)) + extension(name);
+      }
+      const type = extension(file.runtimeName);
+      // runtimeName's type survives an extension-changing display rename.
+      return stem(name) + type;
+    }
+    nativePath(file) {
+      const desired = this.nativeName(file), extension = /\.[^.]*$/.exec(desired)?.[0] || '';
+      const stem = name => name.replace(/\.[^.]*$/, '');
+      const directory = 'Uploads/.server/' + file.id + '/';
+      const reserved = name => Object.entries(this.bindings).some(([path, id]) =>
+        (id !== file.id || path.startsWith('Downloads/')) && stem(path.split('/').pop()) === stem(name));
+      const cached = this.nativeNames.get(file.id);
+      if (cached?.desired === desired && !reserved(cached.name)) return directory + cached.name;
+      // Reuse persisted readable aliases after reload; display rename creates a
+      // new alias without destroying the paths already stored in native recents.
+      const aliases = Object.keys(this.bindings).filter(path => path.startsWith(directory));
+      const existing = aliases.map(path => path.slice(directory.length)).find(name =>
+        (name === desired || stem(name).startsWith(stem(desired) + ' (') && /^ \(\d+\)$/.test(stem(name).slice(stem(desired).length))) && !reserved(name));
+      let name = existing || desired, count = 1;
+      while (reserved(name) || new TextEncoder().encode(name).length > 255) {
+        const suffix = count === 1 ? '' : ' (' + count + ')';
+        const letters = [...stem(desired)];
+        while (new TextEncoder().encode(letters.join('') + suffix + extension).length > 255) letters.pop();
+        name = letters.join('') + suffix + extension; count++;
+      }
+      this.nativeNames.set(file.id, { desired, name });
+      return directory + name;
     }
     output(path, bytes) {
       const id = this.bindings[path];
@@ -200,6 +287,7 @@
       if (equalBytes(latest ? latest.bytes : this.contents.get(id), bytes)) return;
       this.outputs.push({ path, bytes: bytes.slice() });
       this.changed();
+      if (id) this.syncAliases?.(id, bytes);
     }
     pendingFiles() { return this.outputs.map(({ path, bytes }) => new File([bytes], path.split('/').pop())); }
     async saveOutput({ path, bytes }) {
@@ -219,9 +307,16 @@
         [metadata] = await this.upload([new File([bytes], path.split('/').pop())]);
         id = metadata.id;
         this.contentTags.set(id, '"sha256-' + metadata.sha256 + '"');
+        // Record that this output already used a readable native basename.
+        // Without provenance a deliberate ID-shaped user name could resemble
+        // the historical generated-prefix bug on the next hydration.
+        this.bindings['Uploads/.server/' + id + '/' + path.split('/').pop()] = id;
       }
       this.bindings[path] = id;
       this.contents.set(id, bytes.slice());
+      // An older ACK must not replace bytes from a newer queued local save.
+      const latest = this.outputs.findLast(output => this.bindings[output.path] === id);
+      this.syncAliases?.(id, latest ? latest.bytes : bytes);
       this.generation++;
       this.outputAcks.push({ path, id });
     }

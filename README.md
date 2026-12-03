@@ -185,12 +185,13 @@ docker run -d --name orca-pi --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -v orca-data:/data orca-pi:local
 ```
 
-Alternatively, the app-only `compose.yaml` builds locally and declares its own
-persistent named volume (`<compose-project>_orca-data`):
+The app-only `compose.yaml` defaults to **`ghcr.io/scolastico/orca-pi:latest`**
+and declares its own persistent named volume (`<compose-project>_orca-data`).
+For an explicit local build, override `ORCA_IMAGE`:
 
 ```sh
-docker compose up -d --build
-docker compose up -d --build --force-recreate
+ORCA_IMAGE=orca-pi:local docker compose up -d --build
+ORCA_IMAGE=orca-pi:local docker compose up -d --build --force-recreate
 docker compose down
 ```
 
@@ -198,7 +199,7 @@ Recreation and `down` retain the volume. Reuse the same Compose project name whe
 starting again. `docker compose down -v` explicitly deletes its data volume.
 
 Every push to **`main`** triggers `.github/workflows/image.yaml` to build and
-publish **`ghcr.io/<owner>/<repo>:latest`**, using the GitHub repository's owner
+publish **`ghcr.io/scolastico/orca-pi:latest`**, using the GitHub repository's owner
 and name converted to lowercase. Published image platforms are **`linux/amd64`**
 and **`linux/arm64`** (including a 64-bit Raspberry Pi OS); local `docker build`
 defaults to the current Docker platform. The WASM/runtime bytes are identical on
@@ -208,10 +209,11 @@ The workflow uses the built-in `GITHUB_TOKEN` with only `contents: read` and
 No separate registry secret is required. Publication is not performed locally:
 the first GitHub-hosted publication awaits pushing this workflow to `main`.
 
-For a published image, replace `owner/repo` with the lowercase GitHub repository:
+Use the published image with Docker or Compose below. Compose uses this image
+by default; `ORCA_IMAGE` can select another image or tag.
 
 ```sh
-export ORCA_IMAGE=ghcr.io/owner/repo:latest
+export ORCA_IMAGE=ghcr.io/scolastico/orca-pi:latest
 docker pull "$ORCA_IMAGE"
 docker volume create orca-data
 docker run -d --name orca-pi --restart unless-stopped \

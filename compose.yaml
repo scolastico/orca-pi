@@ -1,7 +1,7 @@
 services:
   orca:
-    # Set ORCA_IMAGE to ghcr.io/<owner>/<repo>:latest to use the published image.
-    image: ${ORCA_IMAGE:-orca-pi:local}
+    # Override ORCA_IMAGE to select another tag or a local build.
+    image: ${ORCA_IMAGE:-ghcr.io/scolastico/orca-pi:latest}
     build: .
     ports:
       - "127.0.0.1:8080:8080"

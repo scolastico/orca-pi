@@ -19,4 +19,19 @@ async function localContext(browser,origin,options={}){
  });
  return context;
 }
-module.exports={startHost,launch,localContext};
+async function proxyBrowserLocation(context){
+ // Reproduce omo UI's injected top-level location notifier. Its custom-scheme
+ // navigation triggers the browser's real beforeunload guard before the host
+ // can cancel it. A renderer keyboard event alone cannot exercise this path.
+ await context.addInitScript(()=>{
+  if(window!==window.top)return;
+  const changed=()=>{window.location.href='omo-ui:location'};
+  for(const method of ['pushState','replaceState']){
+   const original=history[method];
+   history[method]=function(...args){const result=original.apply(this,args);changed();return result};
+  }
+  window.addEventListener('popstate',changed);
+  window.addEventListener('hashchange',changed);
+ });
+}
+module.exports={startHost,launch,localContext,proxyBrowserLocation};

@@ -411,6 +411,11 @@ A successful native project Open or acknowledged Save/Save As sets
 `#project=<opaque-file-id>`. Opening that URL in another browser restores the
 server’s saved bytes after config hydration and native startup, through native
 Open (Ctrl+O). Rename (including extension changes) and Move preserve the URL.
+Project identity calls the platform History method directly: embedded browser
+location-notification wrappers must not turn a fragment update into navigation.
+The native pending-work guard continues to protect real reloads and closes.
+An embedded host's separate address field can refresh later; the document URL
+already contains the current project fragment.
 Superseded or cleared links cancel queued opens and discard an older in-flight file selection
 before it reaches native code. Work already handed to native code finishes through
 its own busy/modal lifecycle. Unsaved plate edits do **not**
@@ -692,7 +697,11 @@ and further import/save operations. It also exports all objects
 through the native File menu and verifies the server-held binary STL. Native
 checks cover readable native object names, simultaneous same-name model imports,
 sequential same-name project opens, independent canonical writes and a fresh-context
-reload/Save. Hydration checks preserve legacy byte aliases and unrelated recent
+reload/Save. Each native device also runs with the omo Proxy browser's injected
+history notifier, checking real beforeunload dialogs, top-frame navigation and
+exactly one write for first Save, opened-project Save and Save As while retaining
+held-acknowledgement reload and close warnings. Hydration checks preserve legacy
+byte aliases and unrelated recent
 entries and hold native startup through a failed/retried migration acknowledgement.
 Unit regressions cover Unicode, collision suffixes, legacy prefix provenance and
 deliberate prefix-like user names. Queue/save unit checks cover

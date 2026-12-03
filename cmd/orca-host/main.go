@@ -16,6 +16,7 @@ import (
 	"orca-pi/internal/artifacts"
 	"orca-pi/internal/httpapi"
 	"orca-pi/internal/overlay"
+	"orca-pi/internal/printerlink"
 	"orca-pi/internal/store"
 )
 
@@ -32,6 +33,8 @@ func run() error {
 	lock := flag.String("lock", "upstream.lock.json", "verified upstream SHA-256 lock")
 	maxBytes := flag.Int64("max-body-bytes", 512<<20, "maximum upload/replacement request bytes (config also capped at 64 MiB)")
 	check := flag.Bool("check", false, "verify artifacts and open durable workspace, then exit without listening")
+	helper := flag.String("printer-link", "printer-link/run.mjs", "private Printer Link adapter script")
+	node := flag.String("node", "node", "Node.js executable for Printer Link")
 	flag.Parse()
 	if *maxBytes <= 0 || *maxBytes >= 1<<63-1 {
 		return errors.New("max-body-bytes must be positive and below MaxInt64")
@@ -50,15 +53,31 @@ func run() error {
 		log.Print("artifact verification and workspace check passed")
 		return nil
 	}
-	server := &http.Server{Addr: *listen, Handler: httpapi.New(workspace, overlay.New(hosted), *maxBytes), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	bridge, err := printerlink.Start(*node, *helper, *data)
+	if err != nil {
+		return err
+	}
+	defer bridge.Close()
+	server := &http.Server{Addr: *listen, Handler: httpapi.New(workspace, overlay.New(hosted), *maxBytes, bridge), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	stopped := make(chan error, 1)
 	go func() {
-		<-ctx.Done()
+		var helperErr error
+		select {
+		case <-ctx.Done():
+		case <-bridge.Done():
+			if ctx.Err() == nil {
+				helperErr = errors.New("Printer Link exited unexpectedly; stopping host")
+			}
+			stop()
+		}
+		// Shutdown does not own hijacked WebSockets. Stopping the helper closes
+		// its tunnels before the HTTP listener and workspace finish shutting down.
+		bridge.Close()
 		shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		stopped <- server.Shutdown(shutdown)
+		stopped <- errors.Join(helperErr, server.Shutdown(shutdown))
 	}()
 	log.Printf("serving %s at http://%s/", artifacts.Version, *listen)
 	err = server.ListenAndServe()

@@ -1,0 +1,15 @@
+const {test}=require('node:test');const assert=require('node:assert/strict');const {readFileSync}=require('node:fs');const vm=require('node:vm');
+test('host bridge selects ws/wss with root, versioned and stripped proxy prefixes; native helper sockets keep their API route',()=>{
+ for(const [origin,prefix] of [['http://localhost:8080',''],['https://slicer.example','/mounted']]){
+  const opened=[];class WebSocket{static OPEN=1;constructor(url,...rest){opened.push([url,...rest])}}
+  const context={Module:{},WebSocket,URL,URLSearchParams,ORCA_HOST_PREFIX:prefix,location:{origin,href:origin+prefix+'/',search:'?bridge=ws%3A%2F%2Fold-helper%3A8770'}};context.window=context;
+  vm.createContext(context);vm.runInContext(readFileSync('internal/overlay/web/server-printer-link.js','utf8'),context);
+  const bridge=origin.replace(/^http/,'ws')+prefix+'/api/v1/printer-link';
+  assert.equal(context.Module.lanBridge,bridge);assert.equal(context.Module.relayUrl,bridge);
+  new context.WebSocket('ws://localhost:8770/?token=old-browser-secret');
+  new context.WebSocket('ws://old-helper:8770/?to=printer:80&token=old-browser-secret',['binary']);
+  new context.WebSocket('wss://unrelated.example/socket');
+  assert.equal(opened[0][0],bridge);assert.equal(opened[1][0],bridge+'?to=printer%3A80');assert.deepEqual(opened[1][1],['binary']);
+  assert.equal(opened[2][0],'wss://unrelated.example/socket');assert.equal(context.WebSocket.OPEN,1);
+ }
+});

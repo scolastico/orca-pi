@@ -31,6 +31,7 @@ def main():
     # FIFO acknowledgement proves the old process has exited before we read again.
     supervisor = '''
 set -eu
+printf '%s\n' '{"discovery":false,"search":false}' > /data/printer-link.json
 mkfifo /data/control /data/ack
 "$@" &
 child=$!

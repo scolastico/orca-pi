@@ -9,10 +9,12 @@ import (
 )
 
 var (
-	ErrInvalidPath = errors.New("invalid path or metadata")
-	ErrNotFound    = errors.New("not found")
-	ErrConflict    = errors.New("revision conflict")
-	ErrTooLarge    = errors.New("request too large")
+	ErrInvalidPath  = errors.New("invalid path or metadata")
+	ErrNotFound     = errors.New("not found")
+	ErrConflict     = errors.New("revision conflict")
+	ErrTooLarge     = errors.New("request too large")
+	ErrNameConflict = errors.New("name already exists in destination folder")
+	ErrNotEmpty     = errors.New("folder is not empty")
 )
 
 type ConfigFile struct {
@@ -32,12 +34,31 @@ func (s Snapshot) ETag() string { return `"` + s.Revision + `"` }
 
 type File struct {
 	ID          string `json:"id"`
+	ParentID    string `json:"parentId"`
 	Name        string `json:"name"`
 	RuntimeName string `json:"runtimeName"`
 	Size        int64  `json:"size"`
 	SHA256      string `json:"sha256"`
 	ModifiedAt  string `json:"modifiedAt"`
 }
+
+const RootID = "root"
+
+type Folder struct {
+	ID       string `json:"id"`
+	ParentID string `json:"parentId"`
+	Name     string `json:"name"`
+}
+
+type FolderListing struct {
+	Revision    string   `json:"revision"`
+	Folder      Folder   `json:"folder"`
+	Breadcrumbs []Folder `json:"breadcrumbs"`
+	Folders     []Folder `json:"folders"`
+	Files       []File   `json:"files"`
+}
+
+func (l FolderListing) ETag() string { return `"` + l.Revision + `"` }
 
 func (f File) ETag() string { return `"sha256-` + f.SHA256 + `"` }
 

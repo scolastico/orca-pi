@@ -19,10 +19,12 @@ import (
 )
 
 type state struct {
-	Version  int             `json:"version"`
-	Sequence uint64          `json:"sequence"`
-	Config   Snapshot        `json:"config"`
-	Files    map[string]File `json:"files"`
+	Version           int               `json:"version"`
+	Sequence          uint64            `json:"sequence"`
+	Config            Snapshot          `json:"config"`
+	Files             map[string]File   `json:"files"`
+	Folders           map[string]Folder `json:"folders"`
+	WorkspaceSequence uint64            `json:"workspaceSequence"`
 }
 type Store struct {
 	lifecycle sync.RWMutex // Keeps the data root open while uploads are staged.
@@ -71,7 +73,7 @@ func Open(directory string) (*Store, error) {
 	}
 	body, err := root.ReadFile("manifest.json")
 	if errors.Is(err, os.ErrNotExist) {
-		s.state = state{Version: 1, Config: Snapshot{Revision: "config-0"}, Files: map[string]File{}}
+		s.state = state{Version: 2, Config: Snapshot{Revision: "config-0"}, Files: map[string]File{}, Folders: map[string]Folder{}}
 		normalize(&s.state.Config)
 		if err = s.commit(s.state); err != nil {
 			return fail(err)
@@ -82,8 +84,20 @@ func Open(directory string) (*Store, error) {
 		if err = json.Unmarshal(body, &s.state); err != nil {
 			return fail(err)
 		}
-		if s.state.Version != 1 || s.state.Files == nil || s.state.Config.Revision != fmt.Sprintf("config-%d", s.state.Sequence) {
+		if (s.state.Version != 1 && s.state.Version != 2) || s.state.Files == nil || s.state.Config.Revision != fmt.Sprintf("config-%d", s.state.Sequence) {
 			return fail(errors.New("invalid workspace manifest"))
+		}
+		legacy := s.state.Version == 1
+		if legacy {
+			s.state.Version = 2
+			s.state.Folders = map[string]Folder{}
+			for id, file := range s.state.Files {
+				file.ParentID = RootID
+				s.state.Files[id] = file
+			}
+		}
+		if err = validateFolders(s.state); err != nil {
+			return fail(err)
 		}
 		normalize(&s.state.Config)
 		if err = validateSnapshot(s.state.Config, s.state.Files); err != nil {
@@ -104,6 +118,11 @@ func Open(directory string) (*Store, error) {
 			}
 			if !info.Mode().IsRegular() || info.Size() != file.Size {
 				return fail(errors.New("invalid content blob"))
+			}
+		}
+		if legacy {
+			if err = s.commit(s.state); err != nil {
+				return fail(err)
 			}
 		}
 	}
@@ -201,6 +220,15 @@ func randomID() (string, error) {
 	return hex.EncodeToString(id[:]), nil
 }
 func (s *Store) Add(uploads []Upload, maxBytes int64) ([]File, error) {
+	// Legacy native output/import callers permit duplicate display names at root.
+	return s.add(RootID, uploads, maxBytes, "", false)
+}
+
+func (s *Store) AddTo(parent string, uploads []Upload, maxBytes int64, etag string) ([]File, error) {
+	return s.add(parent, uploads, maxBytes, etag, true)
+}
+
+func (s *Store) add(parent string, uploads []Upload, maxBytes int64, etag string, strict bool) ([]File, error) {
 	s.lifecycle.RLock()
 	defer s.lifecycle.RUnlock()
 	s.mu.Lock()
@@ -216,6 +244,12 @@ func (s *Store) Add(uploads []Upload, maxBytes int64) ([]File, error) {
 		if !displayName(upload.Name) || upload.Reader == nil {
 			return nil, ErrInvalidPath
 		}
+	}
+	s.mu.Lock()
+	err := s.validateUpload(parent, uploads, etag, strict)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 	staged := make([]pendingBlob, 0, len(uploads))
 	defer func() {
@@ -236,7 +270,11 @@ func (s *Store) Add(uploads []Upload, maxBytes int64) ([]File, error) {
 	// latest state so a configuration change during an upload is preserved.
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.validateUpload(parent, uploads, etag, strict); err != nil {
+		return nil, err
+	}
 	next := s.state
+	next.WorkspaceSequence++
 	next.Files = clone(s.state.Files)
 	result := make([]File, 0, len(uploads))
 	for i, upload := range uploads {
@@ -255,7 +293,7 @@ func (s *Store) Add(uploads []Upload, maxBytes int64) ([]File, error) {
 				break
 			}
 		}
-		meta := File{ID: id, Name: upload.Name, RuntimeName: runtimeName(id, upload.Name), Size: blob.size, SHA256: blob.digest, ModifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+		meta := File{ID: id, ParentID: parent, Name: upload.Name, RuntimeName: runtimeName(id, upload.Name), Size: blob.size, SHA256: blob.digest, ModifiedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		next.Files[id] = meta
 		result = append(result, meta)
 	}
@@ -296,7 +334,7 @@ func (s *Store) ReplaceContent(id string, reader io.Reader, etag string, maxByte
 	meta, ok := s.state.Files[id]
 	s.mu.Unlock()
 	if !ok {
-		return File{}, ErrNotFound
+		return File{}, missingWrite(etag)
 	}
 	if etag != meta.ETag() {
 		return File{}, ErrConflict
@@ -312,7 +350,7 @@ func (s *Store) ReplaceContent(id string, reader io.Reader, etag string, maxByte
 	// before publishing bytes or changing metadata; a loser leaves no blob.
 	meta, ok = s.state.Files[id]
 	if !ok {
-		return File{}, ErrNotFound
+		return File{}, missingWrite(etag)
 	}
 	if etag != meta.ETag() {
 		return File{}, ErrConflict
@@ -324,6 +362,7 @@ func (s *Store) ReplaceContent(id string, reader io.Reader, etag string, maxByte
 	meta.Size = blob.size
 	meta.ModifiedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	next := s.state
+	next.WorkspaceSequence++
 	next.Files = clone(s.state.Files)
 	next.Files[id] = meta
 	if err = s.commit(next); err != nil {

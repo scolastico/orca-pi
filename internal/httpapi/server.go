@@ -88,12 +88,20 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/v1/files":
 		switch r.Method {
 		case "GET":
-			writeJSON(w, 200, map[string]any{"files": s.store.Files(r.URL.Query().Get("accept"))})
+			if r.URL.Query().Has("parentId") {
+				s.listFolder(w, r, r.URL.Query().Get("parentId"))
+			} else {
+				writeJSON(w, 200, map[string]any{"files": s.store.Files(r.URL.Query().Get("accept"))})
+			}
 		case "POST":
 			s.upload(w, r)
 		default:
 			methodError(w, "GET, POST")
 		}
+	case p == "/api/v1/folders":
+		s.createFolder(w, r)
+	case strings.HasPrefix(p, "/api/v1/folders/"):
+		s.manageEntry(w, r, strings.TrimPrefix(p, "/api/v1/folders/"), true)
 	case strings.HasPrefix(p, "/api/v1/files/") && strings.HasSuffix(p, "/content"):
 		id := strings.TrimSuffix(strings.TrimPrefix(p, "/api/v1/files/"), "/content")
 		if id == "" || strings.Contains(id, "/") {
@@ -135,6 +143,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodError(w, "GET, HEAD, PUT")
 		}
+	case strings.HasPrefix(p, "/api/v1/files/"):
+		s.manageEntry(w, r, strings.TrimPrefix(p, "/api/v1/files/"), false)
 	default:
 		writeError(w, store.ErrNotFound)
 	}
@@ -181,7 +191,12 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, decodeError(err))
 		return
 	}
-	files, err := s.store.Add(uploads, s.maxBytes)
+	var files []store.File
+	if r.URL.Query().Has("parentId") {
+		files, err = s.store.AddTo(r.URL.Query().Get("parentId"), uploads, s.maxBytes, r.Header.Get("If-Match"))
+	} else {
+		files, err = s.store.Add(uploads, s.maxBytes)
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -209,7 +224,11 @@ func writeError(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrNotFound):
 		status, code, message = 404, "not_found", "The requested resource does not exist."
 	case errors.Is(err, store.ErrConflict):
-		status, code, message = 412, "conflict", "The revision has changed; reload before saving."
+		status, code, message = 412, "conflict", "The revision changed or the file was deleted; preserve pending work and reload before retrying."
+	case errors.Is(err, store.ErrNameConflict):
+		status, code, message = 409, "name_conflict", "The destination already contains that name; choose another name or folder."
+	case errors.Is(err, store.ErrNotEmpty):
+		status, code, message = 409, "folder_not_empty", "The folder contains files or folders; move or delete its children first."
 	case errors.Is(err, store.ErrTooLarge) || errors.As(err, &tooLarge):
 		status, code, message = 413, "too_large", "The request exceeds the configured size limit."
 	}

@@ -21,7 +21,10 @@
     const fragment = new URLSearchParams(location.hash.slice(1));
     if (id) fragment.set('project', id); else fragment.delete('project');
     const hash = fragment.toString();
-    history.replaceState(history.state, '', location.pathname + location.search + (hash ? '#' + hash : ''));
+    // Embedded browser hosts can wrap history.replaceState with a navigational
+    // location notification. Keep project identity strictly same-document;
+    // navigation would trigger the native pending-work beforeunload guard.
+    History.prototype.replaceState.call(history, history.state, '', location.pathname + location.search + (hash ? '#' + hash : ''));
   }
   function stem(path) { return path.split('/').pop().replace(/\.3mf$/i, ''); }
   function titleMatches(name) {

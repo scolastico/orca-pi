@@ -37,15 +37,26 @@ async function frameAt(page,path){
  return page.frames().find(frame=>frame.url().includes(path));
 }
 async function shortcut(page,key,code,keyCode,mods=1){
+ if(key==='s'){await page.keyboard.press((mods&8?'Meta':'Control')+(mods&2?'+Shift':'')+'+s');return;}
  await page.evaluate(({key,code,keyCode,mods})=>{const now=performance.timeOrigin+performance.now();const packet={wx:'in',key,code,keyCode,which:keyCode,charCode:0,location:0,repeat:false,mods,ts:now,now};Module.wxPage.post({...packet,t:'keydown'});Module.wxPage.post({...packet,t:'keyup'})},{key,code,keyCode,mods});
 }
 test('native setup, Import mesh, durable drop and saved project work across independent devices',async()=>{
- const fixture=await startHost(),origin=fixture.origin,browser=await launch();const log=[];
+ const fixture=await startHost(),origin=fixture.origin,browser=await launch();const log=[];let releasePending;
  try{
  const context=await localContext(browser,origin,{viewport:{width:1440,height:1000}}),page=await context.newPage();
+ const unexpectedDialogs=[];page.on('dialog',async dialog=>{unexpectedDialogs.push(dialog.type());await dialog.dismiss()});
+ await page.addInitScript(()=>{window.unloadAttempts=0;window.addEventListener('beforeunload',()=>unloadAttempts++);window.saveEvents=[];window.addEventListener('keydown',e=>{if(e.code==='KeyS')saveEvents.push(e)},true)});
  page.on('console',message=>log.push(message.type()+': '+message.text()));page.on('pageerror',error=>log.push('PAGEERROR '+error.stack));
  await page.goto(origin+entry);await page.waitForFunction(()=>Module.serverWorkspace?.nativeReady);
- const home=await frameAt(page,'/homepage/');await home.getByText('New Project',{exact:true}).click();
+ const home=await frameAt(page,'/homepage/');
+ await home.getByText('New Project',{exact:true}).waitFor({state:'visible'});
+ fs.writeFileSync('.runtime/native-drop.stl',stl);
+ const drag=await context.newCDPSession(page),homeBox=await home.getByText('New Project',{exact:true}).boundingBox();
+ for(const type of ['dragEnter','dragOver','drop'])await drag.send('Input.dispatchDragEvent',{type,x:homeBox.x+homeBox.width/2,y:homeBox.y+homeBox.height/2,data:{items:[],files:[require('node:path').resolve('.runtime/native-drop.stl')],dragOperationsMask:1}});
+ await page.getByRole('dialog',{name:'Server files'}).getByLabel('Upload filename 1',{exact:true}).waitFor();
+ assert.equal((await (await fetch(origin+'/api/v1/files')).json()).files.length,0);
+ await page.getByRole('button',{name:'Cancel',exact:true}).click();
+ await home.getByText('New Project',{exact:true}).click();
  const welcome=await frameAt(page,'/guide/1/');await welcome.getByText('Get Started',{exact:true}).click();
  const region=await frameAt(page,'/guide/11/');await region.getByText('Europe',{exact:true}).click();await region.getByText('Next',{exact:true}).click();
  const printers=await frameAt(page,'/guide/21/');await printers.locator('[model="Bambu Lab A1"]').click();await printers.getByText('Next',{exact:true}).click();
@@ -54,18 +65,32 @@ test('native setup, Import mesh, durable drop and saved project work across inde
  await filaments.getByText('Finish',{exact:true}).click();await nativeConfigSaved;
  await page.waitForFunction(()=>![...document.querySelectorAll('.window.decorated')].some(e=>e.style.display!=='none'));
  await page.evaluate(()=>Module.serverWorkspace.flush());console.log('Native setup acknowledged');
+ // Confirm a trusted drop on Home before any model/project has been opened.
+ await page.mouse.click(20,52);await home.getByText('New Project',{exact:true}).waitFor({state:'visible'});
+ fs.writeFileSync('.runtime/home-tetra.stl',stl);
+ const emptyHomeBox=await home.getByText('New Project',{exact:true}).boundingBox();
+ for(const type of ['dragEnter','dragOver','drop'])await drag.send('Input.dispatchDragEvent',{type,x:emptyHomeBox.x+emptyHomeBox.width/2,y:emptyHomeBox.y+emptyHomeBox.height/2,data:{items:[],files:[require('node:path').resolve('.runtime/home-tetra.stl')],dragOperationsMask:1}});
+ await page.getByRole('button',{name:'Upload and open',exact:true}).click();await page.waitForFunction(()=>Module.serverWorkspace.imports.length===0&&Module.serverWorkspace.nativeIdle);
+ const homeFile=(await (await fetch(origin+'/api/v1/files')).json()).files.find(file=>file.name==='home-tetra.stl');assert.ok(homeFile);
+ await page.waitForFunction(name=>document.title.includes(name),homeFile.runtimeName.replace(/\.stl$/,''));console.log('Empty Home drop loaded first native mesh');
  const form=new FormData();form.append('files',new File([stl],'native-tetra.stl'));const upload=await fetch(origin+'/api/v1/files',{method:'POST',body:form});assert.equal(upload.status,201);const meta=(await upload.json()).files[0];
  await page.mouse.click(1000,800);await shortcut(page,'i','KeyI',73);await page.getByRole('dialog',{name:'Server files'}).waitFor();
  await page.locator(`input[data-file-id="${meta.id}"]`).check();await page.getByRole('button',{name:'Open selected'}).click();
- await page.waitForFunction(name=>document.title.includes(name),meta.runtimeName.replace(/\.stl$/,''));
+ await page.waitForFunction(name=>document.title.includes(name),homeFile.runtimeName.replace(/\.stl$/,''));
  await page.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  assert.equal(new URL(page.url()).hash,'');assert.equal(await page.evaluate(()=>Module.serverWorkspace.projectId),null);
  console.log('Native Import title',await page.title());await page.screenshot({path:'.runtime/native-mesh.png'});
+ // Save while the real native home webview holds browser and native focus.
+ await page.mouse.click(20,52);await home.getByText('New Project',{exact:true}).waitFor({state:'visible'});
+ await home.locator('body').click({position:{x:700,y:100}});
+ await page.evaluate(()=>{window.saveKeys=0;const post=Module.wxPage.post;Module.wxPage.post=function(packet,...args){if(packet.t==='keydown'&&packet.code==='KeyS')saveKeys++;return post.call(this,packet,...args)}});
  await shortcut(page,'s','KeyS',83);
  await page.waitForFunction(()=>Object.keys(Module.serverWorkspace.bindings).some(path=>path.startsWith('Downloads/'))&&!Module.serverWorkspace.pending);
  const outputs=(await (await fetch(origin+'/api/v1/files')).json()).files.filter(file=>file.name.endsWith('.3mf'));
  assert.equal(outputs.length,1);
  assert.equal(new URL(page.url()).hash,'#project='+outputs[0].id);
+ assert.equal(await home.evaluate(()=>saveEvents.at(-1)?.defaultPrevented),true);assert.equal(await page.evaluate(()=>saveKeys),1);assert.equal(await page.evaluate(()=>unloadAttempts),0);assert.deepEqual(unexpectedDialogs,[]);
+ await page.mouse.click(110,52);await page.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  console.log('Native project saved',outputs[0].name,outputs[0].size);
  const project=Buffer.from(await (await fetch(origin+'/api/v1/files/'+outputs[0].id+'/content')).arrayBuffer());
  function meshCounts(bytes){
@@ -76,7 +101,7 @@ models=[ET.fromstring(z.read(n)) for n in z.namelist() if n.endswith('.model')]
 print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in models),'meshes':sum(len(m.findall('.//{*}mesh')) for m in models)}))`],{input:bytes,encoding:'utf8'});
   assert.equal(parsed.status,0,parsed.stderr);return JSON.parse(parsed.stdout);
  }
- assert.deepEqual(meshCounts(project),{triangles:4,meshes:1});console.log('Native mesh verified from saved 3MF');
+ assert.deepEqual(meshCounts(project),{triangles:8,meshes:2});console.log('Native mesh verified from saved 3MF');
  let downloads=0;page.on('download',()=>downloads++);
  let releaseUpload,uploadStarted;const uploadGate=new Promise(resolve=>releaseUpload=resolve),started=new Promise(resolve=>uploadStarted=resolve);
  await context.route('**/api/v1/files*',async route=>{
@@ -91,7 +116,8 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
   }});
   window.releaseNativeBusy=()=>{held=false;if(pending!==undefined)style.setProperty('cursor',pending)};
  });
- await page.evaluate(stl=>{const transfer=new DataTransfer();transfer.items.add(new File([stl],'dropped-tetra.stl'));window.dispatchEvent(new DragEvent('drop',{bubbles:true,dataTransfer:transfer}))},stl);
+ fs.writeFileSync('.runtime/dropped-tetra.stl',stl);
+ for(const type of ['dragEnter','dragOver','drop'])await drag.send('Input.dispatchDragEvent',{type,x:1000,y:800,data:{items:[],files:[require('node:path').resolve('.runtime/dropped-tetra.stl')],dragOperationsMask:1}});
  await page.getByRole('button',{name:'Upload and open',exact:true}).click();
  await started;console.log('Drop upload held before acknowledgement');
  assert.equal(await page.evaluate(()=>Module.serverWorkspace.imports.armed),null);
@@ -104,9 +130,9 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
  const dropped=(await (await fetch(origin+'/api/v1/files?accept=.stl')).json()).files.find(file=>file.name==='dropped-tetra.stl');assert.ok(dropped);
  const replaced=page.waitForResponse(response=>response.url().endsWith('/files/'+outputs[0].id+'/content')&&response.request().method()==='PUT'&&response.status()===200);
  await page.waitForFunction(()=>document.title.startsWith('*'));
- await shortcut(page,'s','KeyS',83);await replaced;await page.evaluate(()=>Module.serverWorkspace.flush());
+ await shortcut(page,'s','KeyS',83,8);await replaced;await page.evaluate(()=>Module.serverWorkspace.flush());
  let saved=Buffer.from(await (await fetch(origin+'/api/v1/files/'+outputs[0].id+'/content')).arrayBuffer());
- assert.deepEqual(meshCounts(saved),{triangles:8,meshes:2});assert.equal(new URL(page.url()).hash,'#project='+outputs[0].id);assert.equal(downloads,0);console.log('Durable drop loaded second native mesh; project replaced under original ID');
+ assert.deepEqual(meshCounts(saved),{triangles:12,meshes:3});assert.equal(new URL(page.url()).hash,'#project='+outputs[0].id);assert.equal(downloads,0);assert.equal(await page.evaluate(()=>saveKeys),2);assert.equal(await page.evaluate(()=>unloadAttempts),0);assert.deepEqual(unexpectedDialogs,[]);console.log('Durable drop loaded third native mesh; project replaced under original ID');
  const config=(await (await fetch(origin+'/api/v1/config')).json());
  const conf=Buffer.from(config.files.find(file=>file.path.endsWith('/OrcaSlicer.conf')).dataBase64,'base64').toString();
 
@@ -116,6 +142,7 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
  assert.equal(new URL(page.url()).hash,'#project='+outputs[0].id);
  await context.close();
  const fresh=await localContext(browser,origin,{viewport:{width:1440,height:1000}}),other=await fresh.newPage();other.on('console',message=>log.push('second '+message.type()+': '+message.text()));other.on('pageerror',error=>log.push('second PAGEERROR '+error.stack));
+ await other.addInitScript(()=>{window.saveEvents=[];window.addEventListener('keydown',e=>{if(e.code==='KeyS')saveEvents.push(e)},true)});
  await other.goto(origin+entry+'#project='+outputs[0].id);await other.waitForFunction(()=>Module.serverWorkspace?.nativeReady);
  assert.equal(await other.evaluate(path=>Module.FS.readFile('/home/web_user/'+path).length,'Downloads/'+outputs[0].name),saved.length);
  await other.waitForFunction(name=>document.title.includes(name),outputs[0].name.replace(/\.3mf$/,''));
@@ -128,27 +155,30 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
  await other.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  await other.mouse.click(138,18);await thirdSave;await other.evaluate(()=>Module.serverWorkspace.flush());
  saved=Buffer.from(await (await fetch(origin+'/api/v1/files/'+outputs[0].id+'/content')).arrayBuffer());
- assert.deepEqual(meshCounts(saved),{triangles:12,meshes:3});console.log('Fresh device restored moved project URL and imported server drop; three native meshes verified');
+ assert.deepEqual(meshCounts(saved),{triangles:16,meshes:4});console.log('Fresh device restored moved project URL and imported server drop; four native meshes verified');
  await other.mouse.click(40,18);await other.waitForFunction(()=>[...document.querySelectorAll('.window.menu,.window.popup')].some(e=>e.style.display!=='none'));
  await other.mouse.move(130,201);await other.waitForFunction(()=>[...document.querySelectorAll('.window.menu,.window.popup')].filter(e=>e.style.display!=='none'&&e.getBoundingClientRect().width>0).length>1);
  const exported=other.waitForResponse(response=>response.url().endsWith('/api/v1/files')&&response.request().method()==='POST'&&response.status()===201);
  await other.mouse.click(360,205);const exportResponse=await exported;const exportMeta=(await exportResponse.json()).files[0];
  await other.evaluate(()=>Module.serverWorkspace.flush());assert.match(exportMeta.name,/\.stl$/i);
  const exportBytes=Buffer.from(await (await fetch(origin+'/api/v1/files/'+exportMeta.id+'/content')).arrayBuffer());
- assert.equal(exportBytes.readUInt32LE(80),12);assert.equal(exportBytes.length,84+12*50);
+ assert.equal(exportBytes.readUInt32LE(80),16);assert.equal(exportBytes.length,84+16*50);
  assert.equal((await (await fetch(origin+'/api/v1/config')).json()).fileBindings['Downloads/'+exportMeta.name],exportMeta.id);
- console.log('Native Export produced durable binary STL with all 12 triangles');
+ console.log('Native Export produced durable binary STL with all 16 triangles');
  assert.equal(await other.evaluate(()=>Module.serverWorkspace.projectId),outputs[0].id);
  assert.equal(new URL(other.url()).hash,'#project='+outputs[0].id);
  await other.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  await other.evaluate(()=>{const w=Module.serverWorkspace,output=w.output.bind(w);w.output=(path,bytes)=>{if(/\.3mf$/i.test(path))window.nativeSaveAsOutput=path;return output(path,bytes)}});
- await other.mouse.click(40,18);
- await other.waitForFunction(()=>[...document.querySelectorAll('.window.menu,.window.popup')].some(e=>e.style.display!=='none'&&e.getBoundingClientRect().width>0));
- await other.mouse.click(100,148);
+ // Unlike Home's own shortcut handler, this pinned application document
+ // relies on wx's generic frame forwarding. It must cancel the original event.
+ await other.mouse.click(20,52);const saveFrame=await frameAt(other,'/homepage/');await saveFrame.getByText('New Project',{exact:true}).waitFor({state:'visible'});
+ await saveFrame.goto(origin+'/orca/resources/web/model/index.html');await saveFrame.locator('body').evaluate(body=>{body.tabIndex=0;body.focus()});
+ await shortcut(other,'s','KeyS',83,3);
  await other.waitForFunction(()=>window.nativeSaveAsOutput);
  await other.evaluate(()=>Module.serverWorkspace.flush());await other.waitForFunction(()=>Module.serverWorkspace.nativeIdle);
  const saveAsId=await other.evaluate(()=>Module.serverWorkspace.bindings[window.nativeSaveAsOutput]);
  assert.equal(new URL(other.url()).hash,'#project='+saveAsId);
+ assert.equal(await saveFrame.evaluate(()=>saveEvents.at(-1)?.defaultPrevented),true);await other.mouse.click(110,52);
  console.log('Native Save As acknowledged',await other.evaluate(()=>window.nativeSaveAsOutput));
  await other.mouse.click(40,18);
  await other.waitForFunction(()=>[...document.querySelectorAll('.window.menu,.window.popup')].some(e=>e.style.display!=='none'&&e.getBoundingClientRect().width>0));
@@ -160,7 +190,14 @@ print(json.dumps({'triangles':sum(len(m.findall('.//{*}triangle')) for m in mode
  await other.getByRole('dialog',{name:'Server files'}).waitFor();await other.getByRole('button',{name:'Folder Projects',exact:true}).click();await other.locator(`input[data-file-id="${outputs[0].id}"]`).check();await other.getByRole('button',{name:'Open selected'}).click();
  await other.waitForFunction(id=>Module.serverWorkspace.projectId===id,outputs[0].id);
  assert.equal(new URL(other.url()).hash,'#project='+outputs[0].id);console.log('Native Open set canonical project identity');
+ // A real reload still warns while a server write awaits acknowledgement.
+ let pendingStarted;const pendingRequest=new Promise(resolve=>pendingStarted=resolve),pendingGate=new Promise(resolve=>releasePending=resolve);
+ await fresh.route('**/api/v1/config',async route=>{if(route.request().method()==='PUT'){pendingStarted();await pendingGate;}await route.continue()});
+ await other.evaluate(()=>localStorage.setItem('pending-unload-check','unsaved'));await pendingRequest;
+ assert.equal(await other.evaluate(()=>Module.serverWorkspace.pending),true);
+ const warning=other.waitForEvent('dialog').then(async dialog=>{assert.equal(dialog.type(),'beforeunload');await dialog.dismiss()});await Promise.all([warning,other.evaluate(()=>location.reload())]);
+ releasePending();await other.evaluate(()=>Module.serverWorkspace.flush());
  await fresh.close();
 
- }finally{if(browser.contexts()[0]?.pages()[0])await browser.contexts()[0].pages()[0].screenshot({path:'.runtime/native-final.png'});fs.writeFileSync('.runtime/native-flow.log',log.join('\n'));await browser.close();await fixture.close();}
+ }finally{releasePending?.();if(browser.contexts()[0]?.pages()[0])await browser.contexts()[0].pages()[0].screenshot({path:'.runtime/native-final.png'});fs.writeFileSync('.runtime/native-flow.log',log.join('\n'));await browser.close();await fixture.close();}
 });

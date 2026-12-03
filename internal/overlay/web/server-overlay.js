@@ -58,7 +58,10 @@
   // Prevent wx's document input bridge from interpreting host controls as native input.
   for (const type of ['mousedown', 'mouseup', 'mousemove', 'wheel', 'touchstart', 'touchend', 'touchmove', 'keydown', 'keyup']) {
     window.addEventListener(type, event => {
-      if (event.target.closest?.('[data-server-control], #server-workspace')) event.stopImmediatePropagation();
+      if (event.target.closest?.('[data-server-control], #server-workspace')) {
+        if ((type === 'keydown' || type === 'keyup') && (event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'KeyS') event.preventDefault();
+        event.stopImmediatePropagation();
+      }
     }, { capture: true, passive: false });
   }
   function configPath(path) {

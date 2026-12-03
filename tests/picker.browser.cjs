@@ -124,11 +124,11 @@ test('drops choose destination and names before a durable batch, cancellation le
  assert.equal((await (await fetch(origin+'/api/v1/files')).json()).files.length,0);
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();await p.waitForFunction(()=>Module.serverWorkspace.imports.length===0);
  assert.equal((await (await fetch(origin+'/api/v1/files')).json()).files.length,0);
- await drop(['one.stl','two.stl']);await dialog.waitFor();await drop(['third.stl']);
+ await drop(['one.stl','two.stl']);await dialog.waitFor();await drop(['third.stl']);await dialog.getByRole('region',{name:'Queued uploads'}).getByText('third.stl',{exact:true}).waitFor();
  await dialog.getByLabel('Folder name',{exact:true}).fill('Drop folder');await dialog.getByRole('button',{name:'Create folder',exact:true}).click();await dialog.getByRole('button',{name:'Folder Drop folder',exact:true}).click();
  await dialog.getByLabel('Upload filename 1',{exact:true}).fill('edited.stl');
  await dialog.getByRole('button',{name:'Upload and open',exact:true}).click();
- await p.waitForFunction(()=>document.querySelector('.server-staged input')?.value==='third.stl');assert.equal(await dialog.getByLabel('Upload filename 1',{exact:true}).inputValue(),'third.stl');
+ await p.waitForFunction(()=>document.querySelector('.server-staged input')?.value==='third.stl');assert.equal(await dialog.getByLabel('Upload filename 1',{exact:true}).inputValue(),'third.stl');await dialog.getByText('edited.stl',{exact:true}).waitFor();await dialog.getByText('two.stl',{exact:true}).waitFor();
  const files=(await (await fetch(origin+'/api/v1/files')).json()).files;assert.deepEqual(files.map(f=>f.name).sort(),['edited.stl','two.stl']);assert.equal(files[0].parentId,files[1].parentId);assert.notEqual(files[0].parentId,'root');
  assert.equal(await p.evaluate(()=>importInvocations),0,'finish queued destination choices before automatic native open');
  await dialog.getByRole('button',{name:'Cancel',exact:true}).click();

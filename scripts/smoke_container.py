@@ -84,9 +84,15 @@ done
         assert headers['Cross-Origin-Opener-Policy'] == 'same-origin'
         assert headers['Cross-Origin-Embedder-Policy'] == 'require-corp'
         entry = '/orca/' + lock['version'] + '/'
-        _, headers, body = request(entry)
+        status, headers, body = request('/')
+        assert status == 200
+        with opener.open(origin + '/') as response:
+            assert response.geturl() == origin + '/'
+        assert headers['Cache-Control'] == 'no-store'
+        assert b'ORCA_RUNTIME' in body
         assert headers.get_content_type() == 'text/html'
         assert b'server-overlay.js' in body
+        assert b'server-project.js' in request(entry)[2]
         _, headers, body = request('/host/server-overlay.js')
         assert headers.get_content_type() == 'text/javascript'
         assert body

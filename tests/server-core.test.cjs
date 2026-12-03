@@ -210,3 +210,139 @@ test('pending output comparison follows canonical identity across runtime path a
  w.output('Uploads/project__project.3mf',new Uint8Array([1]));ack.resolve();await saving;
  assert.deepEqual(writes,[[2],[1]]);assert.deepEqual([...w.contents.get('project')],[1]);assert.equal(w.pending,false);
 });
+
+
+test('folder management uses exact workspace revision, chosen names and stable IDs',async()=>{
+ const calls=[];
+ const w=new Workspace({fetch:async(url,init)=>{
+  calls.push([url,init]);
+  if(!init)return reply({folder:{id:'d_models'},breadcrumbs:[{id:'root'},{id:'d_models'}],folders:[],files:[{id:'f_one',name:'part.STL'}]},'"workspace-7"');
+  if(init.method==='POST' && url.includes('/files?')){assert.equal(init.body.get('files').name,'renamed.stl');return reply({files:[{id:'f_new'}]},'',201)}
+  return reply({id:'f_one',name:'renamed.stl'});
+ }});
+ const folder=await w.folder('d_models','model/*');assert.equal(folder.etag,'"workspace-7"');assert.equal(folder.files.length,1);
+ await w.upload([new File(['mesh'],'original.stl')],{parentId:'d_models',etag:folder.etag,names:['renamed.stl']});
+ assert.equal(calls[1][0],'/api/v1/files?parentId=d_models');assert.equal(calls[1][1].headers['If-Match'],folder.etag);
+ await w.mutate('files','f_one',{parentId:'root',name:'renamed.stl'},folder.etag);
+ assert.equal(calls[2][1].method,'PATCH');assert.deepEqual(JSON.parse(calls[2][1].body),{parentId:'root',name:'renamed.stl'});
+});
+
+test('bound deletion reconciles only its config revision and preserves pending edits',async()=>{
+ const gate=deferred(),started=deferred(),puts=[];let deleted=false,configVersion=0;
+ const w=new Workspace({fetch:async(url,init)=>{
+  if(url.endsWith('/config')){
+   if(!init)return reply({...empty,fileBindings:deleted?{}:{'Uploads/part.stl':'f_one'}},'"config-'+configVersion+'"');
+   puts.push(JSON.parse(init.body));configVersion++;return reply(empty,'"config-'+configVersion+'"');
+  }
+  if(init?.method==='DELETE'){started.resolve();await gate.promise;deleted=true;configVersion++;return new Response(null,{status:204})}
+  return new Response('mesh',{headers:{ETag:'"content-0"'}});
+ }});
+ await w.hydrate(async()=>{});
+ const deleting=w.remove('files','f_one','"workspace-1"');await started.promise;
+ w.storage.setItem('pending','kept');gate.resolve();await deleting;await w.flush();
+ assert.equal(w.storage.getItem('pending'),'kept');assert.deepEqual(w.bindings,{});assert.equal(w.contents.has('f_one'),false);
+ assert.equal(puts.at(-1).storage.pending,'kept');assert.deepEqual(puts.at(-1).fileBindings,{});assert.equal(w.pending,false);
+});
+
+test('deletion never silently adopts an unrelated device config revision',async()=>{
+ let deleted=false;
+ const w=new Workspace({fetch:async(url,init)=>{
+  if(init?.method==='DELETE'){deleted=true;return new Response(null,{status:204})}
+  if(url.endsWith('/config'))return reply({...empty,storage:deleted?{remote:'changed'}:{},fileBindings:deleted?{}:{'Uploads/part.stl':'f_one'}},deleted?'"config-2"':'"config-0"');
+  return new Response('mesh',{headers:{ETag:'"content"'}});
+ }});
+ await w.hydrate(async()=>{});await assert.rejects(w.remove('files','f_one','"workspace-1"'),/conflict/i);
+ assert.equal(w.error.status,412);assert.equal(w.revision,'"config-0"');
+});
+
+test('cancelled staged drop releases FIFO head without arming native import',async()=>{
+ let invoked=0;const cancelled=deferred();let count=0;
+ const q=new ImportQueue({upload:()=>++count===1?cancelled.promise:Promise.resolve([{name:'next.stl'}]),canImport:()=>true,invoke:()=>invoked++});
+ const first=q.enqueue([new File(['mesh'],'cancel.stl')]);await q.enqueue([new File(['mesh'],'next.stl')]);
+ assert.equal(invoked,0);cancelled.resolve(null);assert.equal(await first,null);assert.equal(q.length,1);assert.equal(invoked,1);
+});
+
+
+test('deleted bound paths cannot silently recreate a canonical file on native Save',async()=>{
+ let deleted=false,posts=0;
+ const w=new Workspace({fetch:async(url,init)=>{
+  if(init?.method==='DELETE'){deleted=true;return new Response(null,{status:204})}
+  if(url.endsWith('/config'))return reply({...empty,fileBindings:deleted?{}:{'Downloads/project.3mf':'f_one'}},deleted?'"config-1"':'"config-0"');
+  if(init?.method==='POST'){posts++;return reply({files:[{id:'replacement'}]})}
+  return new Response('project',{headers:{ETag:'"content"'}});
+ }});
+ await w.hydrate(async()=>{});await w.remove('files','f_one','"workspace-1"');
+ w.output('Downloads/project.3mf',new Uint8Array([9]));await assert.rejects(w.flush(),/deleted/i);
+ assert.equal(posts,0);assert.deepEqual([...w.outputs[0].bytes],[9]);assert.equal(w.error.status,412);
+});
+
+test('canonical project restore enters native Open queue without uploading again',async()=>{
+ let uploads=0,opens=0;
+ const q=new ImportQueue({upload:async()=>uploads++,canImport:()=>true,invoke:()=>opens++});
+ const metadata={id:'project',name:'saved.3mf'};
+ await q.enqueue([metadata],{committed:true,project:true});assert.equal(uploads,0);assert.equal(opens,1);assert.equal(q.armed.project,true);
+ assert.equal(q.claim('.3mf',false).files[0].id,'project');
+});
+
+test('stale browser listing fails delete without poisoning valid config autosave',async()=>{
+ const w=new Workspace({fetch:async(url,init)=>{
+  if(init?.method==='DELETE')return reply({error:{message:'Workspace changed'}},'',412);
+  return reply(empty);
+ }});
+ await w.hydrate(async()=>{});await assert.rejects(w.remove('files','f_one','"workspace-stale"'),/Workspace changed/);
+ assert.equal(w.error,null);w.storage.setItem('still','saveable');await w.flush();assert.equal(w.pending,false);
+});
+
+test('native project save notification waits for content and config acknowledgements',async()=>{
+ const configStarted=deferred(),configAck=deferred(),acks=[];
+ const w=new Workspace({fetch:async(url,init)=>{
+  if(!init)return reply(empty);
+  if(url.endsWith('/files'))return reply({files:[{id:'project',sha256:'saved'}]},'',201);
+  configStarted.resolve();await configAck.promise;return reply(empty,'"config-1"');
+ }});
+ await w.hydrate(async()=>{});w.outputAcknowledged=output=>acks.push(output);
+ w.output('Downloads/saved.3mf',new Uint8Array([1]));const saving=w.flush();await configStarted.promise;assert.deepEqual(acks,[]);
+ configAck.resolve();await saving;assert.deepEqual(acks,[{path:'Downloads/saved.3mf',id:'project'}]);
+});
+
+test('canonical deletion holds local config edits while an unrelated device changes config',async()=>{
+ let deleted=false;
+ const w=new Workspace({fetch:async(url,init)=>{
+  if(init?.method==='DELETE'){deleted=true;return new Response(null,{status:204})}
+  if(url.endsWith('/config'))return reply({...empty,storage:deleted?{remote:'later'}:{}},deleted?'"config-1"':'"config-0"');
+  throw Error('unexpected content request');
+ }});
+ await w.hydrate(async()=>{});await assert.rejects(w.remove('files','unbound','"workspace-1"'),/conflict/i);assert.equal(w.error.status,412);
+ w.storage.setItem('pending','kept');await assert.rejects(w.flush(),/conflict/i);assert.equal(w.storage.getItem('pending'),'kept');
+});
+
+test('project queue uses immutable runtime extension after display-name rename',async()=>{
+ const q=new ImportQueue({upload:()=>{throw Error('must not upload')},canImport:()=>true,invoke:()=>{}});
+ await q.enqueue([{id:'project',name:'Assembly.backup',runtimeName:'f_project__Assembly.3mf'}],{committed:true,project:true});
+ assert.equal(q.claim('.3mf',false).files[0].id,'project');
+});
+
+test('superseding project restores cancels queued and armed requests without consuming other batches',async()=>{
+ let ready=false,invoked=0;
+ const q=new ImportQueue({upload:async files=>files,canImport:()=>ready,invoke:()=>invoked++});
+ await q.enqueue([{id:'A',name:'A.3mf'}],{committed:true,project:true});q.cancelProjects();
+ await q.enqueue([{id:'B',name:'B.3mf'}],{committed:true,project:true});ready=true;q.pump();assert.equal(invoked,1);
+ q.cancelProjects();assert.equal(q.takeCancelledHandoff(),true);assert.equal(q.claim('.3mf',false),null);assert.equal(q.length,0);
+ await q.enqueue([{name:'mesh.stl'}],{committed:true});assert.equal(invoked,2);assert.equal(q.claim('.stl',true).files[0].name,'mesh.stl');
+});
+
+test('conflicted pending outputs can be extracted without losing bytes or clearing conflicts',async()=>{
+ const w=new Workspace();w.error=Object.assign(new Error('deleted'),{status:412});
+ w.outputs=[{path:'Downloads/deleted.3mf',bytes:new Uint8Array([0,255,1])},{path:'Downloads/save-as.3mf',bytes:new Uint8Array([8,0,9])}];
+ const files=w.pendingFiles();assert.deepEqual(files.map(file=>file.name),['deleted.3mf','save-as.3mf']);
+ assert.deepEqual(await Promise.all(files.map(async file=>[...new Uint8Array(await file.arrayBuffer())])),[[0,255,1],[8,0,9]]);
+ assert.equal(w.error.status,412);assert.equal(w.outputs.length,2);
+});
+
+test('project cancellation preserves a blocked model batch and completes an active claim only once',async()=>{
+ const q=new ImportQueue({upload:async files=>files,canImport:()=>true,invoke:()=>{}});
+ await q.enqueue([{name:'notes.txt'}],{committed:true});assert.equal(q.claim('.stl',true),null);q.cancelProjects();assert.equal(q.blocked,true);q.skipBlocked();
+ await q.enqueue([{name:'project.3mf'}],{committed:true,project:true});const active=q.claim('.3mf',false);
+ q.cancelProjects();assert.equal(active.current(),false);await q.enqueue([{name:'mesh.stl'}],{committed:true});
+ active.complete();active.complete();q.pump();assert.equal(q.claim('.stl',true).files[0].name,'mesh.stl');
+});

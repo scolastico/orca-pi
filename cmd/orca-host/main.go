@@ -60,7 +60,7 @@ func run() error {
 		defer cancel()
 		stopped <- server.Shutdown(shutdown)
 	}()
-	log.Printf("serving %s at http://%s%s", artifacts.Version, *listen, artifacts.Entry)
+	log.Printf("serving %s at http://%s/", artifacts.Version, *listen)
 	err = server.ListenAndServe()
 	stop()
 	shutdownErr := <-stopped

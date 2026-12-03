@@ -27,6 +27,17 @@
   function canImport() {
     return !openingPaused && !workspace.browsing && nativeReady && workspace.hydrated && Module.wxRunning?.() && !activeInput && !awaitingReads && !modalOpen() && !nativeBusy() && !workspace.error;
   }
+  function focusNative() {
+    // Restore the main native accelerator chain after an embedded page had focus.
+    const canvas = Object.values(Module.wxPage.gl || {}).find(element => element.style.display !== 'none' && element.getBoundingClientRect().width > 0);
+    const rect = canvas?.getBoundingClientRect();
+    const cx = rect ? rect.left + rect.width / 2 : innerWidth - 8;
+    const cy = rect ? rect.bottom - 8 : 62;
+    const now = performance.timeOrigin + performance.now();
+    const mouse = { wx: 'in', ts: now, now, cx, cy, sx: cx + screenX, sy: cy + screenY, mx: 0, my: 0, button: 0, mods: 0, detail: 1 };
+    Module.wxPage.post({ ...mouse, t: 'mousedown', buttons: 1 });
+    Module.wxPage.post({ ...mouse, t: 'mouseup', buttons: 0 });
+  }
   const imports = new ImportQueue({
     upload: files => workspace.browse({ mode: 'drop', files }), canImport,
     invoke() {
@@ -34,14 +45,8 @@
       // wx keeps native widget focus independently of DOM focus. A click on
       // empty canvas space restores the main frame's accelerator chain after
       // an embedded wizard/home page had focus. No native export is bypassed.
-      const canvas = Object.values(Module.wxPage.gl).find(element => element.style.display !== 'none' && element.getBoundingClientRect().width > 0);
-      const rect = canvas?.getBoundingClientRect();
-      const cx = rect ? rect.left + rect.width / 2 : innerWidth - 8;
-      const cy = rect ? rect.bottom - 8 : 62;
+      focusNative();
       const now = performance.timeOrigin + performance.now();
-      const mouse = { wx: 'in', ts: now, now, cx, cy, sx: cx + screenX, sy: cy + screenY, mx: 0, my: 0, button: 0, mods: 0, detail: 1 };
-      Module.wxPage.post({ ...mouse, t: 'mousedown', buttons: 1 });
-      Module.wxPage.post({ ...mouse, t: 'mouseup', buttons: 0 });
       const project = imports.armed?.project;
       const key = { wx: 'in', key: project ? 'o' : 'i', code: project ? 'KeyO' : 'KeyI', keyCode: project ? 79 : 73, which: project ? 79 : 73, charCode: 0, location: 0, repeat: false, mods: 1, ts: now, now };
       Module.wxPage.post({ ...key, t: 'keydown' });
@@ -140,17 +145,64 @@
     }, true);
   }
   function hasFiles(event) { return [...(event.dataTransfer?.types || [])].includes('Files'); }
-  window.addEventListener('dragover', event => {
+  function dragover(event) {
     if (!hasFiles(event)) return;
     event.preventDefault(); event.stopImmediatePropagation(); event.dataTransfer.dropEffect = 'copy';
-  }, true);
-  window.addEventListener('drop', event => {
+  }
+  function drop(event) {
     if (!hasFiles(event)) return;
     const files = [...event.dataTransfer.files]; // Retain File objects before awaiting.
     event.preventDefault(); event.stopImmediatePropagation();
     if (files.length) {
+      if (workspace.stageDrop(files)) return;
       imports.enqueue(files).then(updateImports).catch(error => { updateImports(); showError(new Error('Upload failed; nothing opened: ' + error.message)); });
       updateImports();
     }
-  }, true);
+  }
+  function saveKey(event) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing || event.code !== 'KeyS') return;
+    // The pinned webview forwards a clone but does not cancel the original
+    // event. Own both halves here so Save Page cannot escape from a child frame,
+    // and neither wx's forwarding listener nor its main input bridge sends twice.
+    event.preventDefault(); event.stopImmediatePropagation();
+    if (event.type !== 'keydown' || event.repeat || !nativeReady || !Module.wxRunning?.() || workspace.browsing) return;
+    if (event.view && event.view !== window) focusNative();
+    const now = performance.timeOrigin + performance.now();
+    const packet = { wx: 'in', key: event.shiftKey ? 'S' : 's', code: 'KeyS', keyCode: 83, which: 83, charCode: 0, location: 0, repeat: false, mods: 1 | (event.shiftKey ? 2 : 0), ts: now, now };
+    Module.wxPage.post({ ...packet, t: 'keydown' });
+    Module.wxPage.post({ ...packet, t: 'keyup' });
+  }
+  const documents = new WeakSet(), frames = new WeakSet();
+  function applicationDocument(doc) {
+    if (doc === document) return true;
+    try {
+      // Native HTML views and nested application documents can use srcdoc.
+      // Inherit only from an application owner, never from a printer document.
+      const owner = doc.defaultView.frameElement;
+      if (doc.URL === 'about:srcdoc' || doc.URL === 'about:blank' && (!owner?.hasAttribute('src') || owner.src === 'about:blank')) {
+        return !!owner && applicationDocument(owner.ownerDocument);
+      }
+      const url = new URL(doc.URL);
+      return url.origin === location.origin && url.pathname.startsWith(window.ORCA_HOST_PREFIX + '/orca/resources/web/');
+    } catch (_) { return false; }
+  }
+  function watch(doc) {
+    if (!doc || documents.has(doc) || !applicationDocument(doc)) return;
+    documents.add(doc);
+    const win = doc.defaultView;
+    win.addEventListener('dragover', dragover, true);
+    win.addEventListener('drop', drop, true);
+    win.addEventListener('keydown', saveKey, true);
+    win.addEventListener('keyup', saveKey, true);
+    function scan() {
+      doc.querySelectorAll('iframe').forEach(frame => {
+        const connect = () => { try { watch(frame.contentDocument); } catch (_) { /* Printer/foreign documents keep their own events. */ } };
+        if (!frames.has(frame)) { frames.add(frame); frame.addEventListener('load', connect); }
+        connect();
+      });
+    }
+    new MutationObserver(scan).observe(doc.documentElement, { childList: true, subtree: true });
+    scan();
+  }
+  watch(document);
 })();

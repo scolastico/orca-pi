@@ -273,7 +273,8 @@ are served; this profile limitation remains upstream.
 
 Virtual home is `/home/web_user`; all API paths below that home are normalized,
 relative metadata. Paths are never interpreted as server filesystem locations.
-All content stays opaque. No deletes or conversion of user file bytes occur.
+All content stays opaque. File/folder deletion removes metadata and bindings;
+content blobs are retained until a separate, future garbage collector exists.
 
 - `GET /api/v1/config`: `200`, quoted ETag such as `"config-0"`, and
   `{"revision":"config-0","files":[],"storage":{},"fileBindings":{}}` on first use.
@@ -288,16 +289,21 @@ All content stays opaque. No deletes or conversion of user file bytes occur.
   strings. `fileBindings` maps paths under `Uploads/`, `Downloads/`, `Projects/`,
   `Boolean3d/`, or `Links/` to existing canonical file IDs. Returns `200`, a new
   ETag, and `{"revision":"config-1"}` after persistence. Stale or missing ETag:
-  `412`. Paths containing traversal, backslashes, controls, duplicate files, or
-  file/directory collisions are rejected.
-- `GET /api/v1/files?accept=.stl,.3mf`: `200 {"files":[metadata...]}`. Extension
+  `412`. A binding to a missing/deleted file also returns `412`, even with the
+  current config ETag. Paths containing traversal, backslashes, controls, duplicate
+  files, or file/directory collisions are rejected.
+- `GET /api/v1/files?accept=.stl,.3mf` (without `parentId`): legacy flat list
+  of files across all folders, `200 {"files":[metadata...]}`. Extension
   matching is case-insensitive; omit `accept` for all files. Metadata:
-  `{"id":"f_<opaque>","name":"part.stl","runtimeName":"f_<opaque>__part.stl","size":4096,"sha256":"<64 hex>","modifiedAt":"<RFC3339>"}`.
+  `{"id":"f_<opaque>","parentId":"root","name":"part.stl","runtimeName":"f_<opaque>__part.stl","size":4096,"sha256":"<64 hex>","modifiedAt":"<RFC3339>"}`.
   Display names remain separate. Runtime names are stable, unique per file ID,
   preserve extensions, fit a 255-byte component, and contain no separators or
   control characters. Display names must be a nonempty filename up to 240 bytes,
-  with an extension up to 219 bytes. Duplicate display names are allowed.
-- `POST /api/v1/files`: multipart form with repeated `files` fields. Returns
+  with an extension up to 219 bytes. Duplicate display names are allowed by the
+  legacy omitted-parent upload mode below.
+- `POST /api/v1/files` (without `parentId`): legacy multipart form with repeated
+  `files` fields; creates files at root and permits duplicate file display names.
+  A name already owned by a root folder is rejected. Returns
   `201 {"files":[metadata...]}` only when the entire batch is durable and listable.
   Empty, malformed, unsafe or oversized batches produce no visible partial batch.
 - `GET /api/v1/files/{id}/content`: exact bytes, appropriate content type,
@@ -305,17 +311,122 @@ All content stays opaque. No deletes or conversion of user file bytes occur.
   `HEAD` returns the same headers without a body.
 - `PUT /api/v1/files/{id}/content`: raw `application/octet-stream`, exact prior
   content ETag in `If-Match`. Atomically replaces bytes while keeping ID and
-  runtime name. Returns `200` with updated metadata and ETag, or `412` on conflict.
+  runtime name, display name and parent. Returns `200` with updated metadata and
+  ETag, or `412` on conflict. A conditional PUT targeting a deleted/missing ID also
+  returns `412`; clients must preserve pending work and reload, never fall back to
+  creating a replacement file automatically.
 
 Errors have `{"error":{"code":"...","message":"..."}}`. Codes/statuses:
-`invalid_path`/400, `not_found`/404, `conflict`/412, `too_large`/413,
+`invalid_path`/400, `not_found`/404, `name_conflict`/409,
+`folder_not_empty`/409, `conflict`/412, `too_large`/413,
 `storage_error`/500. Unsupported methods return 405 with `Allow`.
+
+### Browser folder and file management
+
+Root is the reserved, immutable folder `{"id":"root","parentId":"","name":""}`.
+Every other folder has a stable opaque `d_<opaque>` ID, a nonempty `name` and an
+explicit `parentId` equal to `root` or another folder ID. Every file has a stable
+opaque `f_<opaque>` ID and an explicit `parentId`. IDs are never filesystem paths;
+display names and parent relationships never change physical blob paths or native
+`runtimeName`/`fileBindings`. Clients must treat IDs and revisions as opaque.
+Empty folders persist. Version-one workspaces upgrade automatically on open;
+all existing files remain at root with unchanged IDs, names, bytes and bindings,
+including existing duplicate file names. Newer manifests require the newer host.
+
+Read a folder with either route (identical responses):
+
+```http
+GET /api/v1/folders/root?accept=.stl,.3mf
+GET /api/v1/files?parentId=root&accept=.stl,.3mf
+```
+
+Both return `200`, `ETag: "workspace-7"`, and this shape:
+
+```json
+{
+  "revision": "workspace-7",
+  "folder": {"id":"root","parentId":"","name":""},
+  "breadcrumbs": [{"id":"root","parentId":"","name":""}],
+  "folders": [{"id":"d_<opaque>","parentId":"root","name":"Models"}],
+  "files": []
+}
+```
+
+`folders` and `files` contain **immediate children only**, each sorted by ID.
+`files` uses the full file metadata above. `accept` filters only files, using the
+existing case-insensitive extension rules; folders and breadcrumbs are never
+filtered. `breadcrumbs` runs from root through the current folder, including both.
+Missing/empty folder IDs return `404`; an empty `parentId` does not mean root.
+The legacy flat GET without `parentId` remains available for native/old callers.
+
+**All management mutations require `If-Match` with the exact quoted workspace
+ETag from a folder listing**, including creation and selected-destination uploads.
+It is one workspace-wide revision: any file/folder creation, rename, move,
+delete or content replacement changes it. A config-only save does not. Missing,
+stale, wildcard and weak ETags return `412 conflict`. After each successful
+mutation, list again to obtain the current revision; mutation responses do not
+supply a new workspace ETag. Config/content ETags cannot substitute for it.
+
+| Request | Body | Success |
+| --- | --- | --- |
+| `POST /api/v1/folders` | JSON `{"parentId":"root","name":"Models"}` | `201` with the new folder object |
+| `PATCH /api/v1/folders/{id}` | JSON `{"parentId":"d_<destination>","name":"Renamed"}` | `200` with the updated folder object |
+| `PATCH /api/v1/files/{id}` | JSON `{"parentId":"d_<destination>","name":"renamed.stl"}` | `200` with full updated file metadata |
+| `DELETE /api/v1/files/{id}` | None | `204`, empty body |
+| `DELETE /api/v1/folders/{id}` | None | `204`, empty body; folder must be empty |
+| `POST /api/v1/files?parentId=d_<destination>` | Multipart repeated `files` parts, each with its chosen `filename` | `201 {"files":[metadata...]}` in multipart order |
+
+PATCH provides **both** `parentId` and `name`, allowing rename/move together.
+Keep the parent to rename, or the name to move. JSON bodies must be objects with
+both nonempty string fields; unknown fields, null/missing fields, and trailing
+JSON are rejected. POST upload uses each multipart part's `filename` as the exact
+chosen display name; clients can use `form.append('files', file, chosenName)`.
+Use `parentId=root` explicitly for browser uploads at root. This selects strict
+namespace validation; omitting the parameter selects the legacy duplicate-name
+mode. The complete batch is durable and listable before acknowledgement, with
+no partial metadata on read, size-limit, validation or conflict failures.
+
+Folder names follow the same UTF-8 filename rules as files: nonempty, at most
+240 bytes, extension at most 219 bytes, no `/`, backslash, controls, `.` or `..`.
+Names are compared exactly and case-sensitively, with no Unicode normalization.
+Explicit-parent uploads, creates and rename/move reject an existing file **or**
+folder of the same name within the chosen parent (`409 name_conflict`). Duplicate
+names within one explicit-parent batch are also rejected. Existing/legacy file
+name duplicates remain individually selectable by ID; show enough ID information
+to distinguish them and allow rename/move/delete. A mutation can never overwrite
+an existing item. Missing parents/targets return `404`. Invalid names, moving a
+folder into itself/its descendants, and renaming/moving/deleting root return
+`400 invalid_path`. A folder containing any immediate file/folder returns
+`409 folder_not_empty` on delete; no subtree is deleted implicitly.
+
+Rename/move preserves identity, bytes, content ETag, runtime name, modification
+time and all native path bindings. A folder move also preserves descendant IDs
+and parent relationships. File deletion removes the canonical file and **every**
+persisted binding to its ID in one manifest commit, while preserving all other
+config data. It advances the config ETag only when persisted bindings are removed.
+Deleting an unbound file keeps the config ETag, allowing other tabs to autosave
+with their acknowledged revision. A config save referencing a missing/deleted file
+returns `412` even with a current ETag, preventing stale unacknowledged bindings
+from being restored. GET content after delete returns `404`; a stale conditional
+content save returns `412`. Native
+clients holding deleted files must preserve pending work before reloading.
+
+Writes serialize at the manifest commit. Upload/content staging holds no workspace
+mutex; selected uploads recheck their workspace ETag, destination and namespace
+before committing. A competing management/content mutation causes `412` and
+leaves no visible partial batch. Concurrent config saves are retained. Content
+replacement rechecks the content ETag/existence and uses the latest display
+name/parent, preserving a concurrent move; deletion during streaming causes `412`.
+A delete racing a config save either removes its committed bindings or rejects
+a save containing stale bindings with `412`. All errors leave the last committed
+manifest usable on restart;
+unreferenced physical blobs may remain after a storage failure.
 
 ## Persistence and focused checks
 
 Use a local filesystem that supports atomic rename and `fsync`; one process holds
 an exclusive lock for each data directory. Immutable content blobs are written
-and fsynced first. A single manifest records configuration and file metadata;
+and fsynced first. A single version-two manifest records configuration, folders and file metadata;
 replacement uses file fsync, atomic rename, and directory fsync before returning
 success. Upload bodies stream into private pending files outside the workspace
 mutex; readers and other devices remain usable while an upload stalls. Content
@@ -328,7 +439,15 @@ host is stopped. `workspace.lock` is a process lock, not a removable stale-lock
 sentinel. Data is private (0700 directories, 0600 files); `os.Root` prevents symlink
 escapes below the configured root.
 
-Focused checks (no full project/end-to-end suite):
+Folder/file API validation (no browser/end-to-end suite):
+
+```sh
+go test -race ./internal/store ./internal/httpapi
+go vet ./internal/store ./internal/httpapi ./cmd/orca-host
+go build -o /dev/null ./cmd/orca-host
+```
+
+Other focused checks (no full project/end-to-end suite):
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -340,7 +459,10 @@ go run ./cmd/orca-host -artifacts artifacts -data data -check
 ```
 
 Tests use local fixtures, synchronous completion and explicit goroutine joins.
-They cover restart persistence, byte fidelity, complete batch visibility,
+They cover restart/v1 migration, persistent empty folders, breadcrumbs, selected
+folder batch uploads, rename/move identity and binding preservation, collision and
+cycle rejection, atomic deletion/binding cleanup, deterministic staged-write races,
+byte fidelity, complete batch visibility,
 conditional writes, invalid paths, symlink escapes, body limits, MIME/cache rules,
 isolation headers and corrupt/missing artifacts. Live acquisition is a separate
 verified operation, not a test network dependency.

@@ -5,6 +5,7 @@
   const { Workspace, memoryStorage } = OrcaServerCore;
   const panel = document.createElement('section');
   panel.id = 'server-workspace';
+  panel.dataset.starting = 'true';
   panel.innerHTML = '<div role="status" id="server-status">Loading server workspace…</div><button id="server-retry" hidden>Retry</button><button id="server-preserve" hidden>Download pending files</button>';
   document.body.appendChild(panel);
   const message = panel.querySelector('#server-status'), retry = panel.querySelector('#server-retry'), preserve = panel.querySelector('#server-preserve');
@@ -58,7 +59,7 @@
   // Prevent wx's document input bridge from interpreting host controls as native input.
   for (const type of ['mousedown', 'mouseup', 'mousemove', 'wheel', 'touchstart', 'touchend', 'touchmove', 'keydown', 'keyup']) {
     window.addEventListener(type, event => {
-      if (event.target.closest?.('[data-server-control], #server-workspace')) {
+      if (event.target.closest?.('[data-server-control], #server-workspace, #server-startup')) {
         if ((type === 'keydown' || type === 'keyup') && (event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'KeyS') event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -184,6 +185,7 @@
     async function hydrate() {
       if (hydrating) return;
       hydrating = true; status('pending', 'Loading server workspace…');
+      Module.serverStartup.hydrate();
       try {
         if (!workspace.hydrated) {
           await workspace.hydrate(restore);
@@ -194,9 +196,11 @@
         // Retry acknowledges that same write before allowing native main().
         if (workspace.error) await workspace.retry(); else await workspace.flush();
         startupRetry = null;
+        Module.serverStartup.hydrated();
         Module.removeRunDependency('server-state');
       } catch (error) {
         status('error', 'Startup blocked: ' + error.message + '. Retry server connection.');
+        Module.serverStartup.fail('Could not load your server workspace: ' + error.message + '. Retry the server connection.', () => retry.click());
       } finally { hydrating = false; }
     }
     startupRetry = hydrate;
@@ -204,5 +208,9 @@
     hydrate();
   });
   const previousAbort = Module.onAbort;
-  Module.onAbort = reason => { status('error', 'Native startup failed: ' + reason); previousAbort?.(reason); };
+  Module.onAbort = reason => {
+    status('error', 'Native startup failed: ' + reason);
+    Module.serverStartup.fail('Native startup failed: ' + reason + '. Retry to reload OrcaSlicer.');
+    previousAbort?.(reason);
+  };
 })();

@@ -671,6 +671,7 @@ verified local artifacts and Playwright's Chromium:
 npm ci
 npx playwright install chromium
 npm run test:overlay
+npm run test:startup
 npm run test:browser
 # Optional existing compatible Chromium instead of the Playwright download:
 CHROMIUM=/absolute/path/to/chrome npm run test:browser

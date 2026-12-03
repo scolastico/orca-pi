@@ -68,3 +68,34 @@
  .server-staged label { grid-template-columns:minmax(0,1fr); gap:4px; }
  [data-server-control] footer { padding:12px 14px; }
 }
+
+#server-startup, #server-startup * { box-sizing:border-box; }
+#server-startup[hidden] { display:none; }
+#server-startup { position:fixed; inset:0; z-index:2147483645; display:grid; place-items:center; padding:76px 20px 24px; overflow:auto; background:radial-gradient(ellipse at 30% 20%,#e6f4f3,transparent 65%),#f3f6f8; color:#26343e; font:14px/1.5 system-ui,sans-serif; }
+.startup-card { width:min(440px,100%); padding:32px; border:1px solid #d5e0e5; border-radius:16px; background:#fff; box-shadow:0 16px 60px #21434d12; }
+.startup-brand { display:flex; align-items:center; gap:12px; color:#39797e; font-size:11px; font-weight:650; letter-spacing:.12em; }
+#startup-indicator { display:block; width:24px; height:24px; flex:none; border:3px solid #d5e8e8; border-top-color:#247d82; border-radius:50%; animation:startup-spin 1.1s linear infinite; }
+.startup-card h1 { margin:22px 0 16px; font-size:32px; line-height:1.2; letter-spacing:-.03em; }
+#startup-stage { margin:0 0 8px; font-size:17px; font-weight:600; }
+#progress-text { color:#576d79; min-height:42px; margin:0 0 20px; overflow-wrap:anywhere; }
+.startup-progress { display:flex; align-items:center; gap:12px; min-height:22px; }
+#progress-bar { flex:1; height:8px; background:#e4edef; border-radius:8px; overflow:hidden; }
+#progress-bar-position { height:100%; width:35%; background:#247d82; border-radius:8px; animation:startup-sweep 1.5s ease-in-out infinite; }
+#progress-bar[data-determinate=true] #progress-bar-position { animation:none; }
+#startup-percent { color:#39797e; font-size:12px; font-variant-numeric:tabular-nums; }
+.startup-hint { margin:24px 0 0; color:#6b7b87; font-size:12px; }
+#startup-retry { margin-top:20px; border:1px solid #23787c; border-radius:6px; background:#23787c; color:#fff; padding:9px 20px; font:600 14px system-ui,sans-serif; cursor:pointer; }
+#startup-retry:focus-visible, #server-workspace :focus-visible { outline:3px solid #22858b; outline-offset:3px; }
+#server-startup[data-state=error] .startup-card { border-color:#d6a49e; }
+#server-startup[data-state=error] #startup-stage { color:#8c241d; }
+#server-startup[data-state=error] #startup-indicator { animation:none; border-color:#c87368; border-radius:5px; }
+#server-startup[data-state=error] #progress-bar-position { animation:none; width:0; }
+#server-workspace[data-starting=true] #server-status, #server-workspace[data-starting=true] #server-retry { display:none; }
+#server-workspace { max-width:min(440px,calc(100vw - 16px)); }
+@keyframes startup-spin { to { transform:rotate(360deg); } }
+@keyframes startup-sweep { 0% { transform:translateX(-110%); } 100% { transform:translateX(390%); } }
+@media (max-width:480px) { .startup-card { padding:24px; } #server-startup { padding:76px 16px 20px; } }
+@media (prefers-reduced-motion:reduce) {
+ #startup-indicator, #progress-bar-position { animation:none; }
+ #server-startup[data-state=loading] #progress-bar[data-determinate=false] #progress-bar-position { width:100%; background:repeating-linear-gradient(90deg,#78a8ac 0 8px,#e4edef 8px 16px); }
+}

@@ -27,6 +27,26 @@
   }
   const types = { stl: 'model/stl', obj: 'model/obj', '3mf': 'model/3mf', step: 'model/step', stp: 'model/step',
     png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', svg: 'image/svg+xml', gcode: 'text/plain' };
+  function nameExtension(name) { return /\.(?:gcode\.(?:3mf|gz)|[^.]*)$/i.exec(name)?.[0] || ''; }
+  function readableName(name, suffix = '') {
+    const extension = nameExtension(name), encoder = new TextEncoder();
+    let stem = name.slice(0, name.length - extension.length);
+    // Keep an existing disambiguator when native export replaces its extension
+    // with a longer one. Only the generated readable stem may be shortened.
+    let tail = / \(\d+\)$/.exec(stem)?.[0] || '';
+    // User text can resemble a suffix of arbitrary length. It must not consume
+    // the whole budget when the immutable native extension is restored.
+    if (encoder.encode(tail + suffix + extension).length > 240) tail = '';
+    stem = stem.slice(0, stem.length - tail.length); suffix = tail + suffix;
+    const budget = 240 - encoder.encode(suffix + extension).length;
+    let fitted = '', size = 0;
+    for (const letter of stem) {
+      size += encoder.encode(letter).length;
+      if (size > budget) break;
+      fitted += letter;
+    }
+    return fitted + suffix + extension;
+  }
   function matchesAccept(file, accept) {
     if (!accept || accept === '*/*') return true;
     const name = (file.runtimeName || file.name).toLowerCase(), type = file.type || types[name.split('.').pop()] || 'application/octet-stream';
@@ -255,10 +275,10 @@
       }
       const type = extension(file.runtimeName);
       // runtimeName's type survives an extension-changing display rename.
-      return stem(name) + type;
+      return readableName(stem(name) + type);
     }
     nativePath(file) {
-      const desired = this.nativeName(file), extension = /\.[^.]*$/.exec(desired)?.[0] || '';
+      const desired = this.nativeName(file);
       const stem = name => name.replace(/\.[^.]*$/, '');
       const directory = 'Uploads/.server/' + file.id + '/';
       const reserved = name => Object.entries(this.bindings).some(([path, id]) =>
@@ -268,14 +288,14 @@
       // Reuse persisted readable aliases after reload; display rename creates a
       // new alias without destroying the paths already stored in native recents.
       const aliases = Object.keys(this.bindings).filter(path => path.startsWith(directory));
-      const existing = aliases.map(path => path.slice(directory.length)).find(name =>
-        (name === desired || stem(name).startsWith(stem(desired) + ' (') && /^ \(\d+\)$/.test(stem(name).slice(stem(desired).length))) && !reserved(name));
+      const existing = aliases.map(path => path.slice(directory.length)).find(name => {
+        const base = name.slice(0, name.length - nameExtension(name).length);
+        const suffix = / \(\d+\)$/.exec(base)?.[0];
+        return (name === desired || suffix && name === readableName(desired, suffix)) && !reserved(name);
+      });
       let name = existing || desired, count = 1;
-      while (reserved(name) || new TextEncoder().encode(name).length > 255) {
-        const suffix = count === 1 ? '' : ' (' + count + ')';
-        const letters = [...stem(desired)];
-        while (new TextEncoder().encode(letters.join('') + suffix + extension).length > 255) letters.pop();
-        name = letters.join('') + suffix + extension; count++;
+      while (reserved(name)) {
+        name = readableName(desired, ' (' + (++count) + ')');
       }
       this.nativeNames.set(file.id, { desired, name });
       return directory + name;
@@ -304,7 +324,10 @@
         metadata = await response.json();
         this.contentTags.set(id, response.headers.get('ETag'));
       } else {
-        [metadata] = await this.upload([new File([bytes], path.split('/').pop())]);
+        // Native formats can replace or append suffixes, including on legacy
+        // paths. Adapt only new server display metadata; bind the exact FS path
+        // below so later native Save always targets this same canonical file.
+        [metadata] = await this.upload([new File([bytes], readableName(path.split('/').pop()))]);
         id = metadata.id;
         this.contentTags.set(id, '"sha256-' + metadata.sha256 + '"');
         // Record that this output already used a readable native basename.

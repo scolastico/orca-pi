@@ -86,8 +86,8 @@ test('native path length preserves a long original type and complete UTF-8 stem 
  const renamed={...file(first,'界'.repeat(70)+'.backup'),runtimeName:first+'__x.'+'x'.repeat(200)};
  const {w}=fixture([renamed]);await w.hydrate(()=>{});
  const [selected]=await w.select([renamed]);
- assert.equal(selected.name,'界'.repeat(18)+'.'+'x'.repeat(200));
- assert.equal(new TextEncoder().encode(selected.name).length,255);
+ assert.equal(selected.name,'界'.repeat(13)+'.'+'x'.repeat(200));
+ assert.equal(new TextEncoder().encode(selected.name).length,240);
  assert.equal(w.bindings[selected.serverPath],first);assert.equal(await selected.text(),first);
 });
 
@@ -131,4 +131,53 @@ test('selection cannot return old bytes when a newer native save drains during b
  w.output(path,new Uint8Array([2]));release();const [selected]=await selecting;
  assert.deepEqual([...w.contents.get(first)],[2]);assert.deepEqual([...new Uint8Array(await selected.arrayBuffer())],[2]);
  assert.equal(w.bindings[selected.serverPath],first);assert.equal(w.contentTags.get(first),'"v2"');
+});
+
+// These catch restored extensions and growing suffixes exceeding the API's
+// display-name budget, including when a UTF-8 character crosses the boundary.
+test('extensionless maximum display rename restores native type within the persistence budget',async()=>{
+ const model={...file(first,'a'.repeat(240)),runtimeName:first+'__part.stl'};
+ const {w}=fixture([model]);await w.hydrate(()=>{});
+ const [selected]=await w.select([model]);
+ assert.equal(selected.name,'a'.repeat(236)+'.stl');
+ assert.equal(await selected.text(),first);assert.equal(w.bindings[selected.serverPath],first);
+ assert.equal(w.catalog.get(first).name,'a'.repeat(240),'user display metadata stays intact');
+});
+
+test('long duplicate aliases budget suffix growth and persist stable reservations across reload',async()=>{
+ for(const parent of ['root','d_other']){
+  const files=Array.from({length:11},(_,i)=>file('f_'+i.toString(16).padStart(32,'0'),'界'.repeat(78)+'.stl',i%2?parent:'root'));
+  const {w,writes}=fixture(files);await w.hydrate(()=>{});
+  const selected=await w.select(files);
+  assert.equal(selected[0].name,'界'.repeat(78)+'.stl');
+  assert.equal(selected[1].name,'界'.repeat(77)+' (2).stl');
+  assert.equal(selected[9].name,'界'.repeat(77)+' (10).stl');
+  assert.equal(new Set(selected.map(f=>f.name)).size,11);
+  for(let i=0;i<selected.length;i++){
+   assert.ok(Buffer.byteLength(selected[i].name)<=240);assert.equal(w.bindings[selected[i].serverPath],files[i].id);
+   assert.equal(await selected[i].text(),files[i].id);
+  }
+  const bindings=writes.at(-1).fileBindings;
+  const {w:reloaded}=fixture(files,bindings);await reloaded.hydrate(()=>{});
+  // Reversing selection must not reassign the persisted names.
+  const again=await reloaded.select([...files].reverse());
+  assert.deepEqual(again.map(f=>f.serverPath),selected.map(f=>f.serverPath).reverse());
+ }
+});
+
+test('collision with a flat Downloads reservation shortens the stem before adding the suffix',async()=>{
+ const name='a'.repeat(236)+'.stl',model=file(first,name);
+ const {w}=fixture([model,file(saved,'a'.repeat(236)+'.3mf')],{['Downloads/'+'a'.repeat(236)+'.3mf']:saved});
+ await w.hydrate(()=>{});const [selected]=await w.select([model]);
+ assert.equal(selected.name,'a'.repeat(232)+' (3).stl');
+ assert.equal(w.bindings['Downloads/'+'a'.repeat(236)+'.3mf'],saved);
+ assert.equal(w.bindings[selected.serverPath],first);
+});
+
+test('a numeric user stem cannot exhaust the restored-extension byte budget',async()=>{
+ const model={...file(first,' ('+'1'.repeat(237)+')'),runtimeName:first+'__part.stl'};
+ const {w}=fixture([model]);await w.hydrate(()=>{});const [selected]=await w.select([model]);
+ assert.ok(Buffer.byteLength(selected.name)<=240);
+ assert.ok(selected.name.endsWith('.stl'));assert.equal(await selected.text(),first);
+ assert.equal(w.catalog.get(first).name,model.name);
 });

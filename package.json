@@ -5,7 +5,7 @@
     "test:overlay": "node --test tests/native-names.test.cjs tests/server-core.test.cjs tests/service-worker.test.cjs tests/printer-link-overlay.test.cjs",
     "test:printer-link": "node --test tests/printer-link.test.mjs tests/printer-link-overlay.test.cjs tests/service-worker.test.cjs",
     "test:startup": "node --test --test-concurrency=1 tests/startup-progress.browser.cjs tests/startup.browser.cjs",
-    "test:browser": "node --test --test-concurrency=1 tests/startup-progress.browser.cjs tests/startup.browser.cjs tests/fs.browser.cjs tests/picker.browser.cjs tests/interactions.browser.cjs tests/native.browser.cjs"
+    "test:browser": "node --test --test-concurrency=1 tests/startup-progress.browser.cjs tests/startup.browser.cjs tests/fs.browser.cjs tests/picker.browser.cjs tests/interactions.browser.cjs tests/native.browser.cjs tests/native-name-limits.browser.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

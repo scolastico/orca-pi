@@ -31,7 +31,8 @@ WebGL2, OffscreenCanvas, WebAssembly threads, and JavaScript Promise Integration
 (JSPI). Isolation alone does not establish browser compatibility. The host overlay
 is exercised with Chromium, including native setup, mesh
 import, drag-and-drop, project saving and reopening from an independent browser
-context. This does not establish compatibility with every browser or profile.
+context. Firefox is exercised through native startup only, without WebGL. This
+does not establish compatibility with every browser or profile.
 
 The API is one shared workspace with no authentication or per-user separation.
 Keep it private or enforce access control at the HTTPS proxy. Configuration may
@@ -329,6 +330,16 @@ page that is not isolated itself, such as a Home Assistant ingress panel
 `application/wasm`, JavaScript `text/javascript`, and data is
 `application/octet-stream`. API responses use `no-store` and live outside the
 `/orca/` service-worker scope. Optional upstream printer/network relays are absent.
+
+The page starts the runtime's threads through the host script
+`/orca/2.3.2-oto34s4/server-thread.js`, which imports the unchanged
+`orcaslicer.js` beside it. Before that import it makes a thread's canvas answer a
+repeated `getContext` request with the context it already has. The native window
+code repeats that request after every resize, and Firefox builds which contain
+the fix of Mozilla bug 2079676 without the one of bug 2082349 (Playwright's
+Firefox 159 is one) reject each repeat on a worker with `InvalidStateError:
+Cannot update created context to different thread`. That exception unwound
+native startup and ended in `RuntimeError: indirect call signature mismatch`.
 
 The entry omits upstream `home-folder-sync.js`, `project-folder.js` and
 `boolean3d-folder.js`. The API is the only durable user workspace. A synchronous
@@ -750,6 +761,8 @@ npx playwright install chromium
 npm run test:overlay
 npm run test:startup
 npm run test:browser
+# Native startup in Playwright's Firefox (needs `npx playwright install firefox`):
+npm run test:firefox
 # Optional existing compatible Chromium instead of the Playwright download:
 CHROMIUM=/absolute/path/to/chrome npm run test:browser
 # Exercise the same native flow through a path mount:

@@ -2,7 +2,7 @@
 // Construct asset tags after resolving the mount. Static relative tags would let
 // the browser's speculative preload scanner contact the embedding app's root.
 document.write('<link rel="stylesheet" href="'+ORCA_HOST_PREFIX+'/host/server-overlay.css">');
-['server-routing.js','server-printer-link.js','server-core.js','server-startup.js','server-overlay.js','server-browser.js','server-files.js','server-project.js'].forEach(function(name){ORCA_LOAD_SCRIPT(ORCA_HOST_PREFIX+'/host/'+name);});
+['server-routing.js','server-threads.js','server-printer-link.js','server-core.js','server-startup.js','server-overlay.js','server-browser.js','server-files.js','server-project.js'].forEach(function(name){ORCA_LOAD_SCRIPT(ORCA_HOST_PREFIX+'/host/'+name);});
 ORCA_LOAD_SCRIPT(ORCA_RUNTIME+'files.js');
 </script><script>
 // Keep upstream loader bytes intact; its metadata accepts absolute resource paths.

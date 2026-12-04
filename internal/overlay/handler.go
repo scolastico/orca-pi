@@ -81,6 +81,19 @@ func New(pristine http.Handler, pathPrefix ...string) http.Handler {
 			r.URL.Path = artifacts.Entry + strings.TrimPrefix(p, "/orca/2.3.2-oto34/")
 			p = r.URL.Path
 		}
+		if p == artifacts.Entry+"server-thread.js" {
+			if r.Method != "GET" && r.Method != "HEAD" {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			// Runtime threads start here, beside the pristine program they import.
+			body, _ := web.ReadFile("web/server-thread.js")
+			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeContent(w, r, "server-thread.js", time.Time{}, bytes.NewReader(body))
+			return
+		}
 		if p == "/" || p == "" || p == artifacts.Entry || p == artifacts.Entry+"index.html" || p == "/host/" || p == "/host/index.html" {
 			if r.Method != "GET" && r.Method != "HEAD" {
 				w.Header().Set("Allow", "GET, HEAD")

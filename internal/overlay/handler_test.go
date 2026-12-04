@@ -146,3 +146,28 @@ func TestMountedRedirectsRetainIsolationHeadersAndQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeThreadScriptWrapsPristineProgram(t *testing.T) {
+	var requested []string
+	h := New(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requested = append(requested, r.URL.Path)
+		w.Write([]byte("pristine-program"))
+	}))
+	for _, p := range []string{"/orca/2.3.2-oto34s4/server-thread.js", "/orca/2.3.2-oto34/server-thread.js"} {
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, httptest.NewRequest("GET", p, nil))
+		if r.Code != 200 || !strings.Contains(r.Body.String(), "importScripts('./orcaslicer.js')") || r.Header().Get("Cache-Control") != "no-store" || !strings.HasPrefix(r.Header().Get("Content-Type"), "text/javascript") {
+			t.Fatalf("thread script %s: %d %v %s", p, r.Code, r.Header(), r.Body.String())
+		}
+	}
+	r := httptest.NewRecorder()
+	h.ServeHTTP(r, httptest.NewRequest("POST", "/orca/2.3.2-oto34s4/server-thread.js", nil))
+	if r.Code != http.StatusMethodNotAllowed || r.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("thread script method: %d %v", r.Code, r.Header())
+	}
+	r = httptest.NewRecorder()
+	h.ServeHTTP(r, httptest.NewRequest("GET", "/orca/2.3.2-oto34s4/orcaslicer.js", nil))
+	if len(requested) != 1 || requested[0] != "/orca/2.3.2-oto34s4/orcaslicer.js" || r.Body.String() != "pristine-program" {
+		t.Fatalf("original program must pass through unchanged: %v %s", requested, r.Body.String())
+	}
+}

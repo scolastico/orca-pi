@@ -12,7 +12,8 @@
   let awaitingReads = null, requested = false, openingPaused = false;
   const importStatus = document.createElement('span'), cancelOpen = document.createElement('button'), resumeOpen = document.createElement('button');
   importStatus.id = 'server-import-status'; cancelOpen.textContent = 'Cancel automatic open'; resumeOpen.textContent = 'Open uploaded files';
-  panel.append(importStatus, cancelOpen, resumeOpen);
+  panel.querySelector('.server-workspace-statuses').append(importStatus);
+  panel.querySelector('.server-workspace-actions').append(cancelOpen, resumeOpen);
   function updateImports() {
     importStatus.hidden = !imports.length;
     importStatus.textContent = !imports.length ? '' : imports.blocked ? 'Uploaded batch does not match this picker. Files remain on server; choose compatible files or skip automatic open.' : !imports.queue[0].files ? 'Preparing server files…' : !nativeReady ? 'Uploaded; waiting for native startup.' : requested ? 'Opening uploaded files…' : imports.claimed ? 'Loading uploaded files…' : 'Uploaded; waiting for native dialog or setup to finish.';

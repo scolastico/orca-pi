@@ -6,8 +6,88 @@
   const panel = document.createElement('section');
   panel.id = 'server-workspace';
   panel.dataset.starting = 'true';
-  panel.innerHTML = '<div role="status" id="server-status">Loading server workspace…</div><button id="server-retry" hidden>Retry</button><button id="server-preserve" hidden>Download pending files</button>';
+  panel.innerHTML = '<div class="server-workspace-statuses"><div role="status" id="server-status">Loading server workspace…</div></div><div class="server-workspace-actions" role="group" aria-label="Server workspace actions"><button id="server-retry" hidden>Retry</button><button id="server-preserve" hidden>Download pending files</button></div>';
   document.body.appendChild(panel);
+  // Keep the host badge movable without sending gestures to wx's input bridge.
+  (function movableWorkspace() {
+    const interactive = '.server-workspace-actions, button, a, input, select, textarea, label, summary, [contenteditable]:not([contenteditable="false"]), [tabindex], [role="button"], [role="link"], [role="checkbox"], [role="slider"], [role="textbox"]';
+    let corner = { right: true, bottom: false }, drag = null, snap = null;
+    function limits() {
+      const viewport = window.visualViewport;
+      const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+      const width = viewport?.width || innerWidth, height = viewport?.height || innerHeight;
+      panel.style.maxWidth = Math.min(440, Math.max(0, width - 16)) + 'px';
+      panel.style.maxHeight = Math.max(0, height - 8) + 'px';
+      const rect = panel.getBoundingClientRect();
+      const marginX = Math.min(8, Math.max(0, (width - rect.width) / 2));
+      const marginY = Math.min(4, Math.max(0, (height - rect.height) / 2));
+      return { minX: left + marginX, maxX: left + Math.max(marginX, width - rect.width - marginX),
+        minY: top + marginY, maxY: top + Math.max(marginY, height - rect.height - marginY) };
+    }
+    function place(x, y) {
+      panel.style.left = x + 'px'; panel.style.top = y + 'px';
+      panel.style.right = 'auto';
+    }
+    function stopSnap() { snap?.cancel(); snap = null; }
+    function fit(animate = false) {
+      const from = panel.getBoundingClientRect();
+      stopSnap();
+      const bounds = limits();
+      const x = drag ? Math.min(bounds.maxX, Math.max(bounds.minX, drag.x - drag.offsetX)) : corner.right ? bounds.maxX : bounds.minX;
+      const y = drag ? Math.min(bounds.maxY, Math.max(bounds.minY, drag.y - drag.offsetY)) : corner.bottom ? bounds.maxY : bounds.minY;
+      place(x, y);
+      if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches && (from.left !== x || from.top !== y)) {
+        snap = panel.animate([{ transform: `translate(${from.left - x}px, ${from.top - y}px)` }, { transform: 'translate(0, 0)' }], { duration: 180, easing: 'ease-out' });
+      }
+    }
+    function press(event) {
+      if (drag || !event.isPrimary || event.button !== 0 || event.target.closest(interactive)) return;
+      const rect = panel.getBoundingClientRect();
+      stopSnap(); place(rect.left, rect.top);
+      drag = { id: event.pointerId, offsetX: event.clientX - rect.left, offsetY: event.clientY - rect.top, x: event.clientX, y: event.clientY };
+      panel.dataset.dragging = 'true';
+      panel.setPointerCapture(event.pointerId);
+      // Suppress selection and compatibility mouse input, including a plain click.
+      event.preventDefault();
+    }
+    function move(event) {
+      if (event.pointerId !== drag?.id) return;
+      drag.x = event.clientX; drag.y = event.clientY;
+      fit(); event.preventDefault();
+    }
+    function finish(event) {
+      if (event.pointerId !== drag?.id) return;
+      const bounds = limits(), rect = panel.getBoundingClientRect();
+      corner = { right: rect.left > (bounds.minX + bounds.maxX) / 2, bottom: rect.top > (bounds.minY + bounds.maxY) / 2 };
+      const id = drag.id; drag = null;
+      delete panel.dataset.dragging;
+      if (panel.hasPointerCapture(id)) panel.releasePointerCapture(id);
+      fit(true);
+    }
+    // Native activation/focus listeners also run at window capture. Handle the
+    // gesture here, before those listeners, just like the legacy input shield.
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+      window.addEventListener(type, event => {
+        if (!event.target.closest?.('[data-server-control], #server-workspace, #server-startup')) return;
+        if (panel.contains(event.target)) {
+          if (type === 'pointerdown') press(event);
+          else if (type === 'pointermove') move(event);
+          else finish(event);
+        }
+        event.stopImmediatePropagation();
+      }, { capture: true, passive: false });
+    }
+    // Controls can pan their overflow area. A touch on status text or badge
+    // padding remains a drag, so cancel browser panning for that gesture only.
+    window.addEventListener('touchstart', event => {
+      if (drag && panel.contains(event.target)) event.preventDefault();
+    }, { capture: true, passive: false });
+    new ResizeObserver(() => fit()).observe(panel);
+    window.addEventListener('resize', () => fit());
+    window.visualViewport?.addEventListener('resize', () => fit());
+    window.visualViewport?.addEventListener('scroll', () => fit());
+    fit();
+  })();
   const message = panel.querySelector('#server-status'), retry = panel.querySelector('#server-retry'), preserve = panel.querySelector('#server-preserve');
   const status = (state, text) => {
     panel.dataset.state = state; message.textContent = text;
@@ -57,7 +137,7 @@
   let startupRetry = null;
   retry.onclick = () => { (startupRetry ? startupRetry() : workspace.retry()).catch(error => status('error', error.message)); };
   // Prevent wx's document input bridge from interpreting host controls as native input.
-  for (const type of ['mousedown', 'mouseup', 'mousemove', 'wheel', 'touchstart', 'touchend', 'touchmove', 'keydown', 'keyup']) {
+  for (const type of ['mousedown', 'mouseup', 'mousemove', 'mouseenter', 'mouseleave', 'wheel', 'touchstart', 'touchend', 'touchmove', 'touchcancel', 'keydown', 'keyup']) {
     window.addEventListener(type, event => {
       if (event.target.closest?.('[data-server-control], #server-workspace, #server-startup')) {
         if ((type === 'keydown' || type === 'keyup') && (event.ctrlKey || event.metaKey) && !event.altKey && event.code === 'KeyS') event.preventDefault();

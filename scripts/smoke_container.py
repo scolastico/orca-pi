@@ -20,6 +20,7 @@ def docker(*args, **kwargs):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', nargs='?', default='orca-pi:local')
+    parser.add_argument('--path-prefix', default='', help='exercise ORCA_PATH_PREFIX and preserved/stripped requests')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     lock = json.loads((root / 'upstream.lock.json').read_text())
@@ -49,7 +50,7 @@ done
     try:
         docker('run', '--rm', '--detach', '--name', name, '--read-only',
                '--tmpfs', '/data:rw,uid=10001,gid=10001,mode=0700',
-               '--publish', '127.0.0.1::8080', '--entrypoint', '/bin/sh',
+               '--publish', '127.0.0.1::8080', '--env', 'ORCA_PATH_PREFIX=' + args.path_prefix, '--entrypoint', '/bin/sh',
                args.image, '-c', supervisor, 'smoke-supervisor',
                *image['Entrypoint'], *image['Cmd'])
         created = True
@@ -57,10 +58,11 @@ done
         assert not container['Mounts'], container['Mounts']
         port = container['NetworkSettings']['Ports']['8080/tcp'][0]['HostPort']
         origin = 'http://127.0.0.1:' + port
+        prefix = '/' + args.path_prefix.strip('/') if args.path_prefix.strip('/') else ''
         opener = build_opener(ProxyHandler({}))
 
         def request(path, data=None, method=None, headers=None):
-            req = Request(origin + path, data=data, method=method, headers=headers or {})
+            req = Request(origin + prefix + path, data=data, method=method, headers=headers or {})
             with opener.open(req, timeout=30) as response:
                 return response.status, response.headers, response.read()
 
@@ -87,8 +89,17 @@ done
         entry = '/orca/' + lock['version'] + '/'
         status, headers, body = request('/')
         assert status == 200
-        with opener.open(origin + '/') as response:
-            assert response.geturl() == origin + '/'
+        with opener.open(origin + prefix + '/') as response:
+            assert response.geturl() == origin + prefix + '/'
+        if prefix:
+            assert ('/*ORCA_PATH_PREFIX*/' + json.dumps(prefix)).encode() in body
+            # Both forwarding styles reach the same host, without changing bytes.
+            with opener.open(origin + '/api/v1/config') as response:
+                assert json.loads(response.read()) == config
+            with opener.open(origin + '/') as response:
+                assert ('/*ORCA_PATH_PREFIX*/' + json.dumps(prefix)).encode() in response.read()
+            with opener.open(origin + prefix + '/orca/') as response:
+                assert response.geturl() == origin + prefix + entry
         assert headers['Cache-Control'] == 'no-store'
         assert b'ORCA_RUNTIME' in body
         assert headers.get_content_type() == 'text/html'
@@ -144,7 +155,7 @@ done
         assert json.loads(request('/api/v1/files')[2])['files'] == [uploaded]
         assert request(content_path)[2] == file_body
         print('PASS: real host, API/file/config, overlay, pristine WASM/JS/resource, '
-              'and process-restart persistence (tmpfs, read-only root)')
+              'and process-restart persistence (tmpfs, read-only root), prefix=' + repr(prefix))
     except BaseException:
         if created:
             subprocess.run(['docker', 'logs', name], check=False)

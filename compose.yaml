@@ -3,6 +3,8 @@ services:
     # Override ORCA_IMAGE to select another tag or a local build.
     image: ${ORCA_IMAGE:-ghcr.io/scolastico/orca-pi:latest}
     build: .
+    environment:
+      ORCA_PATH_PREFIX: ${ORCA_PATH_PREFIX:-}
     ports:
       - "127.0.0.1:8080:8080"
     # Printer Link stays private behind this same HTTP/WebSocket listener.

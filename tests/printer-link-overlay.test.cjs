@@ -1,6 +1,6 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');const {readFileSync}=require('node:fs');const vm=require('node:vm');
 test('host bridge selects ws/wss with root, versioned and stripped proxy prefixes; native helper sockets keep their API route',()=>{
- for(const [origin,prefix] of [['http://localhost:8080',''],['https://slicer.example','/mounted']]){
+ for(const [origin,prefix] of [['http://localhost:8080',''],['https://slicer.example','/mounted'],['https://slicer.example','/orca'],['https://slicer.example','/orca/apps/orca']]){
   const opened=[];class WebSocket{static OPEN=1;constructor(url,...rest){opened.push([url,...rest])}}
   const context={Module:{},WebSocket,URL,URLSearchParams,ORCA_HOST_PREFIX:prefix,location:{origin,href:origin+prefix+'/',search:'?bridge=ws%3A%2F%2Fold-helper%3A8770'}};context.window=context;
   vm.createContext(context);vm.runInContext(readFileSync('internal/overlay/web/server-printer-link.js','utf8'),context);

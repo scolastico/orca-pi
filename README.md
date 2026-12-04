@@ -83,8 +83,8 @@ Runtime files under `/opt/orca` are separate from user data.
 
 The native Device/printer UI uses **`/api/v1/printer-link`** on this server.
 Browsers need no local helper. The host overlay chooses `ws:` or `wss:` from the
-page's scheme, includes a stripped reverse-proxy prefix, and routes the pinned
-control UI, native network worker, embedded printer pages and their WebSockets
+page's scheme, includes the configured or auto-detected reverse-proxy prefix, and
+routes the pinned control UI, native network worker, embedded printer pages and their WebSockets
 through that endpoint. The webview worker also selects it after a worker restart.
 The WASM, loader and other pristine runtime bytes remain unchanged.
 
@@ -169,8 +169,9 @@ default. No real printer, print job, camera, heating or movement was validated.
 WebSocket upgrades require an exact same-origin browser `Origin`; missing/null
 and cross-origin requests are refused. A proxy must preserve `Host` or overwrite
 `X-Forwarded-Host` with the original host, overwrite `X-Forwarded-Proto` with the
-external scheme (`https` for TLS), forward WebSocket upgrades, and strip its path
-prefix. Never append or trust client-supplied forwarded-header values.
+external scheme (`https` for TLS), and forward WebSocket upgrades. Follow the
+path-prefix forwarding contract below. Never append or trust client-supplied
+forwarded-header values.
 No CORS access is granted. As with the workspace API, enforce authentication at
 the proxy and keep the deployment private: any authorized workspace user can
 reach local network services through this bridge. It is not an internet relay.
@@ -234,6 +235,7 @@ Focused packaging verification, after building the image:
 ```sh
 docker compose config -q
 python3 scripts/smoke_container.py orca-pi:local
+python3 scripts/smoke_container.py orca-pi:local --path-prefix apps/orca/
 ```
 
 The smoke check starts the real host in a disposable `--rm` container with a
@@ -415,11 +417,60 @@ the shared config and restored before native startup. Output bytes are opaque.
 The worker wrapper keeps transient webview credential/session entries in memory;
 its immutable runtime cache and the pristine webview implementation remain usable.
 
-For a path-mounted HTTPS proxy, strip the external prefix before forwarding and
-open `<prefix>/` directly. The root shell establishes separate host/API and
-versioned runtime bases. Asset metadata, native resource resolution and workers
-retain that prefix; the visible URL stays at the mounted root. Existing
-`<prefix>/orca/2.3.2-oto34s4/` links also work.
+### External application mount
+
+Set **`ORCA_PATH_PREFIX=/apps/orca`** for Home Assistant ingress or another
+embedding application with its own root APIs. The optional **`-path-prefix`** flag
+overrides the environment, including an explicit empty flag. Compose exposes the
+environment option with an empty default:
+
+```sh
+ORCA_PATH_PREFIX=/apps/orca docker compose up -d
+# Direct host (or pass the same environment with docker run -e):
+ORCA_PATH_PREFIX=/apps/orca go run ./cmd/orca-host -artifacts artifacts -data data
+```
+
+The value is a path, never an origin or full URL. A missing leading slash is
+added; one trailing slash is removed (`apps/orca/` becomes `/apps/orca`). Empty
+and `/` mean **no explicit override**, retaining automatic detection from the
+visible root or versioned entry URL. Segments accept ASCII letters, digits,
+`-`, `_`, `.`, and `~`; empty segments, `.`/`..`, repeated slashes, whitespace,
+percent encoding, backslashes, URL schemes, colons, query strings, fragments and
+other reserved characters fail startup with an error. Nested mounts such as
+`/ingress/abc/apps/orca` and `/orca/apps/orca` work. Shell and worker configuration
+are JSON serialized and sent with `Cache-Control: no-store`.
+
+Canonical entry URLs for this setting are **`/apps/orca/`** and the compatible
+**`/apps/orca/orca/2.3.2-oto34s4/`** (also `index.html`). The old version label
+`2.3.2-oto34` remains compatible. A mount root without its trailing slash redirects
+to the slash form. Version-directory redirects retain the external prefix and
+query; fragments remain browser state. The visible page stays at its entry URL,
+including saved `#project=<id>` links. Even a shell reached at a different visible
+URL uses the configured mount for host scripts, metadata, runtime files, lazy
+resources, workers, workspace API and Printer Link HTTP/WebSocket requests.
+
+Both proxy styles are supported **when the prefix is configured**:
+
+| External request | Stripped upstream request | Preserved upstream request |
+| --- | --- | --- |
+| `/apps/orca/` | `/` | `/apps/orca/` |
+| `/apps/orca/api/v1/config` | `/api/v1/config` | `/apps/orca/api/v1/config` |
+| `/apps/orca/orca/wxwebview-sw.js` | `/orca/wxwebview-sw.js` | `/apps/orca/orca/wxwebview-sw.js` |
+| `/apps/orca/api/v1/printer-link?to=printer:80` | `/api/v1/printer-link?to=printer:80` | `/apps/orca/api/v1/printer-link?to=printer:80` |
+
+For example, nginx `location /apps/orca/ { proxy_pass http://orca:8080/; }`
+strips the mount; `proxy_pass http://orca:8080;` in that location preserves it.
+Forward **all** paths under the mount to this host, including `/host/`, `/orca/`
+and `/api/` relative to the mount, with WebSocket upgrades and the original
+origin/host headers described above. Preserve isolation headers and MIME/cache
+headers. HTTPS or localhost remains required. These examples show path mapping;
+apply your existing authentication, TLS and WebSocket proxy settings too.
+
+Without an explicit setting, retain the existing **stripped** forwarding style
+and open `<prefix>/` or `<prefix>/orca/2.3.2-oto34s4/`. Ordinary root deployment
+needs no setting. Mount paths are external routing configuration, not native
+filesystem paths or printer settings. API failures appear in startup/workspace
+status; the client never retries an embedding application's host-root API.
 
 A successful native project Open or acknowledged Save/Save As sets
 `#project=<opaque-file-id>`. Opening that URL in another browser restores the
@@ -655,8 +706,11 @@ go test -race ./internal/printerlink ./internal/httpapi ./internal/overlay
 npm run test:printer-link
 node --test tests/printer-link.browser.cjs
 ORCA_BASE_PATH=/mounted node --test tests/printer-link.browser.cjs
+ORCA_BASE_PATH=/orca/apps/orca ORCA_PATH_PREFIX=/orca/apps/orca ORCA_PROXY_PRESERVE=1 node --test tests/printer-link.browser.cjs
+node --test --test-concurrency=1 tests/path-prefix.browser.cjs
 docker build -t orca-pi:local .
 python3 scripts/smoke_container.py orca-pi:local
+python3 scripts/smoke_container.py orca-pi:local --path-prefix apps/orca/
 node scripts/smoke_printer_link.cjs orca-pi:local
 ```
 

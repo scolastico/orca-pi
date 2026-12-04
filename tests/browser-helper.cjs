@@ -2,8 +2,8 @@ const {spawn}=require('node:child_process');
 const {createInterface}=require('node:readline');
 const {once}=require('node:events');
 const {chromium}=require('playwright');
-async function startHost(){
- const child=spawn('go',['run','./tests/browserhost'],{stdio:['pipe','pipe','inherit']});
+async function startHost(options={}){
+ const child=spawn('go',['run','./tests/browserhost'],{stdio:['pipe','pipe','inherit'],env:{...process.env,...options}});
  const closed=once(child,'close');
  const lines=createInterface({input:child.stdout});
  const origin=await Promise.race([once(lines,'line').then(([line])=>line),closed.then(([code])=>{throw Error('fixture exited '+code)})]);

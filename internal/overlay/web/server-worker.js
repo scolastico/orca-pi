@@ -3,7 +3,7 @@
  * keyring/configuration state hydrated by the page's server adapter. */
 (function () {
   'use strict';
-  const prefix = self.location.pathname.slice(0, self.location.pathname.lastIndexOf('/orca/'));
+  const prefix = /*ORCA_PATH_PREFIX*/null ?? self.location.pathname.slice(0, self.location.pathname.lastIndexOf('/orca/'));
   const bridge = new URL(prefix + '/api/v1/printer-link', self.location.origin);
   bridge.protocol = bridge.protocol === 'https:' ? 'wss:' : 'ws:';
   // The native page posts its legacy helper address on every webview setup.
@@ -23,10 +23,10 @@
 })();
 // Native web pages contain origin-root resource URLs. Redirect those requests
 // through the same reverse-proxy prefix as the controlling webview worker.
-const prefix = self.location.pathname.slice(0, self.location.pathname.lastIndexOf('/orca/'));
+const prefix = /*ORCA_PATH_PREFIX*/null ?? self.location.pathname.slice(0, self.location.pathname.lastIndexOf('/orca/'));
 if (prefix) self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
-  if (url.origin === self.location.origin && url.pathname.startsWith('/orca/')) {
+  if (url.origin === self.location.origin && url.pathname.startsWith('/orca/') && !['/orca/', '/api/', '/host/'].some(path => url.pathname.startsWith(prefix + path))) {
     event.stopImmediatePropagation();
     event.respondWith(fetch(new Request(url.origin + prefix + url.pathname + url.search, event.request)));
   }

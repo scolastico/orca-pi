@@ -98,28 +98,6 @@
   };
   const prefix = window.ORCA_HOST_PREFIX;
   const workspace = new Workspace({ status, base: prefix + '/api/v1' });
-  // The upstream webview maps file:///orca/... to the origin root. A path-mode
-  // reverse proxy adds a prefix to HTTP addresses, never to native FS paths.
-  if (prefix) {
-    for (const name of ['wxwvResolve', 'wxwvUnresolve']) {
-      let implementation;
-      Object.defineProperty(Module, name, { configurable: true,
-        get: () => implementation,
-        set(fn) {
-          implementation = function (value) {
-            if (name === 'wxwvUnresolve' && value.startsWith(location.origin + prefix + '/')) {
-              value = location.origin + value.slice((location.origin + prefix).length);
-            }
-            const result = fn(value);
-            if (name === 'wxwvResolve' && result.startsWith(location.origin + '/orca/')) {
-              return location.origin + prefix + result.slice(location.origin.length);
-            }
-            return result;
-          };
-        },
-      });
-    }
-  }
   Module.serverWorkspace = workspace;
   preserve.onclick = () => {
     // Explicit recovery never acknowledges or discards conflicted server writes.

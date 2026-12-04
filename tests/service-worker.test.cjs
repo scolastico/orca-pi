@@ -28,3 +28,14 @@ test('prefixed webviews fetch native origin-root resources through their host pr
  let result,stopped=false;handlers[0]({request:new Request('http://host/orca/resources/icon.png'),stopImmediatePropagation(){stopped=true},respondWith(promise){result=promise}});
  assert.equal(await (await result).text(),'resource');assert.equal(stopped,true);assert.deepEqual(requested,['http://host/mounted/orca/resources/icon.png']);
 });
+
+test('configured worker survives restart independently of script address and never doubles orca mounts',async()=>{
+ for(const prefix of ['/apps/orca','/orca','/orca/apps/orca']){
+  const handlers=[],requested=[];const context={Map,Promise,Response,Request,URL,caches:{open:async()=>({})},location:{pathname:'/different/orca/wxwebview-sw.js',origin:'https://host'},importScripts:()=>{},addEventListener:(type,fn)=>{if(type==='fetch')handlers.push(fn)},fetch:async request=>{requested.push(request.url);return new Response('resource')}};
+  context.self=context;vm.createContext(context);vm.runInContext(readFileSync('internal/overlay/web/server-worker.js','utf8').replaceAll('/*ORCA_PATH_PREFIX*/null',JSON.stringify(prefix)),context);
+  assert.equal(await (await (await context.caches.open('wxwv-lan')).match('bridge')).text(),'wss://host'+prefix+'/api/v1/printer-link');
+  let response;handlers[0]({request:new Request('https://host/orca/resources/icon.png?q=1'),stopImmediatePropagation(){},respondWith(p){response=p}});await response;
+  assert.deepEqual(requested,['https://host'+prefix+'/orca/resources/icon.png?q=1']);
+  for(const url of ['https://host'+prefix+'/orca/resources/icon.png','https://foreign/orca/resources/icon.png','https://host'+prefix+'/api/v1/config'])handlers[0]({request:new Request(url),stopImmediatePropagation(){assert.fail('wrong interception')},respondWith(){assert.fail('wrong interception')}});
+ }
+});

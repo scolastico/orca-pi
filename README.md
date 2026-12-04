@@ -321,7 +321,11 @@ The host shell, scripts and worker wrapper use `Cache-Control: no-store`;
 pristine HTML and the original worker revalidate with `no-cache`.
 Versioned non-HTML assets are immutable for one year; shared paths revalidate.
 Every response, including errors, has COOP `same-origin`, COEP `require-corp`,
-CORP `same-origin`, and `X-Content-Type-Options: nosniff`. WASM is
+CORP `same-origin`, `Document-Isolation-Policy: isolate-and-require-corp` and
+`X-Content-Type-Options: nosniff`. COOP/COEP isolate the app only as a top-level
+page; the Document-Isolation-Policy header also isolates it inside an iframe of a
+page that is not isolated itself, such as a Home Assistant ingress panel
+(Chromium 137+; other browsers need the app as a top-level page). WASM is
 `application/wasm`, JavaScript `text/javascript`, and data is
 `application/octet-stream`. API responses use `no-store` and live outside the
 `/orca/` service-worker scope. Optional upstream printer/network relays are absent.
@@ -777,7 +781,8 @@ deliberate prefix-like user names. Queue/save unit checks cover
 concurrent batches, conditional-write conflicts, failed heads, Retry recovery and
 A→B→A output changes while an acknowledgement is held. No assertion relies on a
 sleep being long enough. To run individual files, use
-`node --test tests/picker.browser.cjs` or `node --test tests/native.browser.cjs`.
+`node --test tests/picker.browser.cjs` or `node --test tests/native.browser.cjs`. `node --test tests/embedded.browser.cjs`
+starts the app inside a same-origin iframe of a page without isolation headers.
 The focused readable-name limit regression is
 `node --test tests/native-name-limits.browser.cjs`; it exercises real API output
 extension growth, maximum-length native Import/Ctrl+S for a display rename and

@@ -32,6 +32,10 @@ func New(workspace *store.Store, artifacts http.Handler, maxBytes int64, printer
 		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 		w.Header().Set("Cross-Origin-Embedder-Policy", "require-corp")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		// COOP/COEP only isolate a top-level page. An embedding application such as a Home Assistant
+		// ingress panel shows the app in an iframe of its own, non-isolated page; this header isolates
+		// the document itself there (Chromium 137+), so SharedArrayBuffer and WASM threads stay available.
+		w.Header().Set("Document-Isolation-Policy", "isolate-and-require-corp")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")

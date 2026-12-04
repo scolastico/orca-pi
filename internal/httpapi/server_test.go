@@ -172,7 +172,7 @@ func TestErrorsHeadersAndLimits(t *testing.T) {
 		if r.Code != 404 {
 			t.Fatal(url, r)
 		}
-		for k, v := range map[string]string{"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin", "X-Content-Type-Options": "nosniff"} {
+		for k, v := range map[string]string{"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "Cross-Origin-Resource-Policy": "same-origin", "Document-Isolation-Policy": "isolate-and-require-corp", "X-Content-Type-Options": "nosniff"} {
 			if r.Header().Get(k) != v {
 				t.Fatal(k, r.Header())
 			}

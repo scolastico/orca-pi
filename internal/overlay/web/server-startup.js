@@ -8,6 +8,7 @@
   const fill = document.getElementById('progress-bar-position');
   const percent = document.getElementById('startup-percent');
   const retry = document.getElementById('startup-retry');
+  const openTab = document.getElementById('startup-open-tab');
   let hydrated = false, hydrating = false, nativeReady = false, finished = false, blocked = false;
   let fatal = false;
   let waitingForNetwork = false, downloadedShare = 0;
@@ -61,6 +62,21 @@
       dismiss();
     },
     fail,
+    // The runtime's threads share WebAssembly memory, which needs a cross-origin isolated page. Inside an
+    // embedding application's iframe only browsers with Document-Isolation-Policy (Chromium) isolate it;
+    // Firefox does not. A tab of its own is isolated by the page's COOP/COEP, so offer that instead.
+    isolated() {
+      if (window.crossOriginIsolated) return true;
+      blocked = true; fatal = true;
+      if (window !== window.top) {
+        openTab.href = location.href;
+        show('Open OrcaSlicer in its own tab', 'This browser cannot run OrcaSlicer inside an embedded page. It runs in a tab of its own.');
+        retry.hidden = true; openTab.hidden = false;
+      } else {
+        show('Startup blocked', 'This page is not cross-origin isolated. OrcaSlicer needs HTTPS (or localhost) and the server\'s isolation headers.');
+      }
+      return false;
+    },
   };
   window.SLICER_CREDIT = {
     show(share, text) {

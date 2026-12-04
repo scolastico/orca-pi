@@ -91,8 +91,10 @@
 #progress-bar[data-determinate=true] #progress-bar-position { animation:none; }
 #startup-percent { color:#39797e; font-size:12px; font-variant-numeric:tabular-nums; }
 .startup-hint { margin:24px 0 0; color:#6b7b87; font-size:12px; }
-#startup-retry { margin-top:20px; border:1px solid #23787c; border-radius:6px; background:#23787c; color:#fff; padding:9px 20px; font:600 14px system-ui,sans-serif; cursor:pointer; }
-#startup-retry:focus-visible, #server-workspace :focus-visible { outline:3px solid #22858b; outline-offset:3px; }
+#startup-retry, #startup-open-tab { margin-top:20px; border:1px solid #23787c; border-radius:6px; background:#23787c; color:#fff; padding:9px 20px; font:600 14px system-ui,sans-serif; cursor:pointer; }
+#startup-open-tab { display:inline-block; text-decoration:none; }
+#startup-open-tab[hidden] { display:none; }
+#startup-retry:focus-visible, #startup-open-tab:focus-visible, #server-workspace :focus-visible { outline:3px solid #22858b; outline-offset:3px; }
 #server-startup[data-state=error] .startup-card { border-color:#d6a49e; }
 #server-startup[data-state=error] #startup-stage { color:#8c241d; }
 #server-startup[data-state=error] #startup-indicator { animation:none; border-color:#c87368; border-radius:5px; }

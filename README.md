@@ -326,7 +326,10 @@ CORP `same-origin`, `Document-Isolation-Policy: isolate-and-require-corp` and
 `X-Content-Type-Options: nosniff`. COOP/COEP isolate the app only as a top-level
 page; the Document-Isolation-Policy header also isolates it inside an iframe of a
 page that is not isolated itself, such as a Home Assistant ingress panel
-(Chromium 137+; other browsers need the app as a top-level page). WASM is
+(Chromium 137+; other browsers need the app as a top-level page). A page that is
+not isolated does not download the runtime: inside an iframe (Firefox in an
+ingress panel) it shows "Open in a new tab", a link to its own URL, whose tab the
+COOP/COEP isolate; as a top-level page it reports the missing isolation. WASM is
 `application/wasm`, JavaScript `text/javascript`, and data is
 `application/octet-stream`. API responses use `no-store` and live outside the
 `/orca/` service-worker scope. Optional upstream printer/network relays are absent.

@@ -2,7 +2,7 @@
   "name": "orca-pi-overlay-checks",
   "private": true,
   "scripts": {
-    "test:overlay": "node --test tests/native-names.test.cjs tests/server-core.test.cjs tests/service-worker.test.cjs tests/printer-link-overlay.test.cjs",
+    "test:overlay": "node --test tests/path-prefix.test.cjs tests/native-names.test.cjs tests/server-core.test.cjs tests/service-worker.test.cjs tests/printer-link-overlay.test.cjs",
     "test:printer-link": "node --test tests/printer-link.test.mjs tests/printer-link-overlay.test.cjs tests/service-worker.test.cjs",
     "test:startup": "node --test --test-concurrency=1 tests/startup-progress.browser.cjs tests/startup.browser.cjs",
     "test:badge": "node --test tests/workspace-badge.browser.cjs",

@@ -35,6 +35,13 @@ test('pristine native helper and webview route control, TCP, HTTP, WebSockets an
    });
   },printer.port);
   assert.match(native,/fixture-v1/);
+  const workerSession=await context.newCDPSession(page),versions=new Map(),waiters=[];
+  workerSession.on('ServiceWorker.workerVersionUpdated',({versions:updates})=>{
+   for(const version of updates)versions.set(version.versionId,version);
+   for(const waiter of [...waiters]){const value=[...versions.values()].find(waiter.match);if(value){waiters.splice(waiters.indexOf(waiter),1);waiter.resolve(value)}}
+  });
+  const workerState=match=>{const value=[...versions.values()].find(match);return value?Promise.resolve(value):new Promise(resolve=>waiters.push({match,resolve}))};
+  await workerSession.send('ServiceWorker.enable');
   await page.evaluate(async({prefix,port})=>{
    const registration=await navigator.serviceWorker.register(prefix+'/orca/wxwebview-sw.js',{scope:prefix+'/orca/'});
    const worker=registration.installing||registration.waiting||registration.active;
@@ -46,6 +53,15 @@ test('pristine native helper and webview route control, TCP, HTTP, WebSockets an
   await frame.locator('#socket').filter({hasText:'fixture-v1'}).waitFor();
   await frame.locator('#worker').filter({hasText:'fixture-v1'}).waitFor();
   assert.equal(await frame.locator('body').evaluate(()=>window.__wxwvLan.host),'127.0.0.1');
+  // Stop the actual browser worker, then navigate to wake a fresh instance.
+  // Its bridge must come from host configuration before any legacy page message.
+  const active=await workerState(v=>v.scriptURL===base.origin+prefix+'/orca/wxwebview-sw.js'&&v.status==='activated'&&v.runningStatus==='running');
+  const stopped=workerState(v=>v.versionId===active.versionId&&v.runningStatus==='stopped');
+  await workerSession.send('ServiceWorker.stopWorker',{versionId:active.versionId});await stopped;
+  const printerFrame=page.frames().find(f=>f.name()==='printer-fixture');await printerFrame.goto(base.origin+prefix+'/orca/__lan/127.0.0.1/'+printer.port+'/');
+  await frame.locator('#http').filter({hasText:'fixture-v1'}).waitFor();
+  await frame.locator('#socket').filter({hasText:'fixture-v1'}).waitFor();
+  await frame.locator('#worker').filter({hasText:'fixture-v1'}).waitFor();
   const status=await frame.locator('body').evaluate(()=>fetch('/missing').then(r=>r.status));assert.equal(status,404);
   const failure=await frame.locator('body').evaluate(async()=>{const r=await fetch('/disconnect');return {status:r.status,body:await r.text()}});
   assert.equal(failure.status,502);assert.match(failure.body,/printer did not answer/i);

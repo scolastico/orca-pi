@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"orca-pi/internal/apppath"
 	"orca-pi/internal/artifacts"
 	"orca-pi/internal/httpapi"
 	"orca-pi/internal/overlay"
@@ -35,7 +36,12 @@ func run() error {
 	check := flag.Bool("check", false, "verify artifacts and open durable workspace, then exit without listening")
 	helper := flag.String("printer-link", "printer-link/run.mjs", "private Printer Link adapter script")
 	node := flag.String("node", "node", "Node.js executable for Printer Link")
+	pathPrefix := flag.String("path-prefix", os.Getenv("ORCA_PATH_PREFIX"), "external application mount (ORCA_PATH_PREFIX; empty/root detects browser URL)")
 	flag.Parse()
+	prefix, err := apppath.Parse(*pathPrefix)
+	if err != nil {
+		return err
+	}
 	if *maxBytes <= 0 || *maxBytes >= 1<<63-1 {
 		return errors.New("max-body-bytes must be positive and below MaxInt64")
 	}
@@ -58,7 +64,7 @@ func run() error {
 		return err
 	}
 	defer bridge.Close()
-	server := &http.Server{Addr: *listen, Handler: httpapi.New(workspace, overlay.New(hosted), *maxBytes, bridge), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	server := &http.Server{Addr: *listen, Handler: apppath.Mount(prefix, httpapi.New(workspace, overlay.New(hosted, prefix), *maxBytes, bridge)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	stopped := make(chan error, 1)
@@ -79,7 +85,7 @@ func run() error {
 		defer cancel()
 		stopped <- errors.Join(helperErr, server.Shutdown(shutdown))
 	}()
-	log.Printf("serving %s at http://%s/", artifacts.Version, *listen)
+	log.Printf("serving %s at http://%s/", artifacts.Version, *listen+prefix)
 	err = server.ListenAndServe()
 	stop()
 	shutdownErr := <-stopped

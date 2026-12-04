@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"orca-pi/internal/apppath"
 	"orca-pi/internal/artifacts"
 	"orca-pi/internal/httpapi"
 	"orca-pi/internal/overlay"
@@ -61,10 +62,29 @@ func run() error {
 		return err
 	}
 	defer bridge.Close()
-	handler := httpapi.New(workspace, overlay.New(assets), 512<<20, bridge)
+	configured, err := apppath.Parse(os.Getenv("ORCA_PATH_PREFIX"))
+	if err != nil {
+		return err
+	}
+	handler := apppath.Mount(configured, httpapi.New(workspace, overlay.New(assets, configured), 512<<20, bridge))
 	prefix := os.Getenv("ORCA_BASE_PATH")
 	if prefix != "" {
-		handler = http.StripPrefix(prefix, handler)
+		upstream := handler
+		forwarded := upstream
+		if os.Getenv("ORCA_PROXY_PRESERVE") != "1" {
+			forwarded = http.StripPrefix(prefix, upstream)
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/" && os.Getenv("ORCA_TEST_ROOT_SHELL") == "1" {
+				upstream.ServeHTTP(w, r)
+				return
+			}
+			if r.URL.Path != prefix && !strings.HasPrefix(r.URL.Path, prefix+"/") {
+				http.Error(w, "embedding application: slicer escaped its mount", 418)
+				return
+			}
+			forwarded.ServeHTTP(w, r)
+		})
 	}
 	server := httptest.NewServer(handler)
 	defer server.Close()

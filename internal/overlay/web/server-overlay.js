@@ -6,11 +6,11 @@
   const panel = document.createElement('section');
   panel.id = 'server-workspace';
   panel.dataset.starting = 'true';
-  panel.innerHTML = '<div role="status" id="server-status">Loading server workspace…</div><button id="server-retry" hidden>Retry</button><button id="server-preserve" hidden>Download pending files</button>';
+  panel.innerHTML = '<div class="server-workspace-statuses"><div role="status" id="server-status">Loading server workspace…</div></div><div class="server-workspace-actions" role="group" aria-label="Server workspace actions"><button id="server-retry" hidden>Retry</button><button id="server-preserve" hidden>Download pending files</button></div>';
   document.body.appendChild(panel);
   // Keep the host badge movable without sending gestures to wx's input bridge.
   (function movableWorkspace() {
-    const interactive = 'button, a, input, select, textarea, label, summary, [contenteditable]:not([contenteditable="false"]), [tabindex], [role="button"], [role="link"], [role="checkbox"], [role="slider"], [role="textbox"]';
+    const interactive = '.server-workspace-actions, button, a, input, select, textarea, label, summary, [contenteditable]:not([contenteditable="false"]), [tabindex], [role="button"], [role="link"], [role="checkbox"], [role="slider"], [role="textbox"]';
     let corner = { right: true, bottom: false }, drag = null, snap = null;
     function limits() {
       const viewport = window.visualViewport;
@@ -77,6 +77,11 @@
         event.stopImmediatePropagation();
       }, { capture: true, passive: false });
     }
+    // Controls can pan their overflow area. A touch on status text or badge
+    // padding remains a drag, so cancel browser panning for that gesture only.
+    window.addEventListener('touchstart', event => {
+      if (drag && panel.contains(event.target)) event.preventDefault();
+    }, { capture: true, passive: false });
     new ResizeObserver(() => fit()).observe(panel);
     window.addEventListener('resize', () => fit());
     window.visualViewport?.addEventListener('resize', () => fit());

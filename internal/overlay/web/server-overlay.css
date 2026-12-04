@@ -1,5 +1,9 @@
-#server-workspace { position:fixed; right:8px; top:4px; z-index:2147483647; box-sizing:border-box; width:max-content; max-width:min(440px,calc(100vw - 16px)); max-height:calc(100dvh - 8px); overflow:auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:5px 9px; border:1px solid #d5dadf; border-radius:5px; background:#fff; color:#34434e; font:12px system-ui,sans-serif; box-shadow:0 1px 5px #0002; cursor:grab; user-select:none; -webkit-user-select:none; touch-action:none; }
+#server-workspace { position:fixed; right:8px; top:4px; z-index:2147483647; box-sizing:border-box; width:max-content; max-width:min(440px,calc(100vw - 16px)); max-height:calc(100dvh - 8px); overflow:hidden; display:flex; gap:8px; align-items:stretch; padding:5px 9px; border:1px solid #d5dadf; border-radius:5px; background:#fff; color:#34434e; font:12px system-ui,sans-serif; box-shadow:0 1px 5px #0002; cursor:grab; user-select:none; -webkit-user-select:none; touch-action:pan-y; }
 #server-workspace > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+#server-workspace .server-workspace-statuses { display:flex; flex-direction:column; gap:8px; flex:1 1 auto; min-height:0; overflow:auto; }
+#server-workspace .server-workspace-statuses > * { flex-shrink:0; }
+#server-workspace .server-workspace-actions { display:flex; flex-wrap:wrap; align-content:flex-start; gap:8px; flex:0 0 auto; width:max-content; max-width:65%; min-height:0; overflow:auto; cursor:auto; overscroll-behavior:contain; }
+#server-workspace .server-workspace-actions > * { box-sizing:border-box; min-width:0; max-width:100%; flex-shrink:0; overflow-wrap:anywhere; }
 #server-workspace[data-dragging=true], #server-workspace[data-dragging=true] * { cursor:grabbing; }
 #server-workspace :is(input,textarea,[contenteditable=true]) { user-select:text; -webkit-user-select:text; }
 #server-workspace[data-state=error] { background:#fff1ef; border-color:#c83c34; color:#8c241d; }

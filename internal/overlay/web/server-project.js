@@ -6,7 +6,8 @@
   const notice = document.createElement('span'), retry = document.createElement('button'), clear = document.createElement('button');
   notice.id = 'server-project-status'; notice.setAttribute('role', 'alert');
   retry.textContent = 'Retry project'; clear.textContent = 'Clear project link';
-  panel.append(notice, retry, clear);
+  panel.querySelector('.server-workspace-statuses').append(notice);
+  panel.querySelector('.server-workspace-actions').append(retry, clear);
   let id = null, activeStem = null, candidate = null, lastTitle = document.title;
   let restoring = new URLSearchParams(location.hash.slice(1)).get('project'), attempted = null, fetching = false, finishedOpen = false;
   function error(problem) {

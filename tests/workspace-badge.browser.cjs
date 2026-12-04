@@ -216,6 +216,61 @@ test('zoomed visual viewport keeps wrapped error controls inside its measured bo
    const r=document.getElementById('server-workspace').getBoundingClientRect(),v=visualViewport;
    return r.left>=v.offsetLeft && r.top>=v.offsetTop && r.right<=v.offsetLeft+v.width && r.bottom<=v.offsetTop+v.height;
   });
+  for(const name of ['Retry','Files']){
+   const visible=await page.getByRole('button',{name,exact:true}).evaluate(button=>{
+    const r=button.getBoundingClientRect(),p=document.getElementById('server-workspace').getBoundingClientRect(),v=visualViewport;
+    return r.top>=p.top && r.bottom<=p.bottom && r.left>=v.offsetLeft && r.right<=v.offsetLeft+v.width;
+   });
+   assert.equal(visible,true,name+' must remain visible beside wrapped status text');
+  }
+ }finally{await browser.close();await fixture.close()}
+});
+
+test('touch users can scroll every dynamic action beside long errors in a short viewport',async()=>{
+ const fixture=await startHost(),browser=await launch();
+ try{
+  const page=await shell(browser,fixture.origin,{viewport:{width:250,height:175},hasTouch:true,reducedMotion:'reduce'});
+  await page.evaluate(async()=>{
+   const w=Module.serverWorkspace;Module.wxRunning=()=>true;Module.wxPage={post(){}};
+   await w.imports.enqueue(await w.upload([new File(['mesh'],'queued.stl')]),{committed:true});
+  });
+  await page.getByRole('button',{name:'Cancel automatic open',exact:true}).click();
+  await page.getByRole('button',{name:'Open uploaded files',exact:true}).waitFor();
+  await page.route('**/api/v1/files',route=>route.request().method()==='POST'?route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:{message:'Offline'}})}):route.continue());
+  await page.evaluate(async()=>{
+   const w=Module.serverWorkspace;w.output('Downloads/recovery.stl',new TextEncoder().encode('recover me'));
+   await w.flush().catch(error=>{if(error.message!=='Offline')throw error});
+   w.status('error','Save failed: '+'VeryLongUnbrokenError'.repeat(12));location.hash='project=missing-project';
+  });
+  await page.getByRole('button',{name:'Clear project link',exact:true}).waitFor();await inside(page);await atCorner(page,true,false);
+  const actions=page.locator('.server-workspace-actions');
+  assert.equal(await actions.evaluate(e=>e.scrollHeight>e.clientHeight),true);
+  await page.screenshot({path:'.runtime/badge-touch-actions-before.png'});
+  await page.evaluate(()=>{
+   window.nativeTouchInputs=[];
+   for(const type of ['pointerdown','pointermove','pointerup','pointercancel','touchstart','touchmove','touchend','touchcancel'])window.addEventListener(type,event=>nativeTouchInputs.push(event.type),true);
+  });
+  const rect=await actions.boundingBox(),cdp=await page.context().newCDPSession(page),x=rect.x+rect.width/2;
+  let timestamp=10;
+  while(!await actions.evaluate(e=>e.scrollTop+e.clientHeight>=e.scrollHeight-1)){
+   const before=await actions.evaluate(e=>e.scrollTop);
+   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',timestamp:timestamp++,touchPoints:[{x,y:rect.y+rect.height-8}]});
+   await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',timestamp:timestamp++,touchPoints:[{x,y:rect.y+8}]});
+   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',timestamp:timestamp++,touchPoints:[]});
+   await page.waitForFunction(before=>document.querySelector('.server-workspace-actions').scrollTop>before,before);
+  }
+  assert.equal(await page.locator('#server-workspace').getAttribute('data-dragging'),null);
+  await atCorner(page,true,false);
+  const clear=page.getByRole('button',{name:'Clear project link',exact:true});
+  assert.equal(await clear.evaluate(button=>{const r=button.getBoundingClientRect(),p=button.parentElement.getBoundingClientRect();return r.top>=p.top&&r.bottom<=p.bottom}),true);
+  await page.screenshot({path:'.runtime/badge-touch-actions-after.png'});
+  const clearRect=await clear.boundingBox();await page.touchscreen.tap(clearRect.x+clearRect.width/2,clearRect.y+clearRect.height/2);
+  await page.waitForFunction(()=>!location.hash);assert.deepEqual(await page.evaluate(()=>nativeTouchInputs),[]);
+  // Keyboard focus must bring every remaining action wholly into view too.
+  for(const name of ['Retry','Download pending files','Files','Open uploaded files']){
+   const button=page.getByRole('button',{name,exact:true});await button.focus();
+   assert.equal(await button.evaluate(button=>{const r=button.getBoundingClientRect(),p=button.parentElement.getBoundingClientRect();return r.top>=p.top&&r.bottom<=p.bottom&&r.left>=p.left&&r.right<=p.right}),true,name+' remains reachable');
+  }
  }finally{await browser.close();await fixture.close()}
 });
 

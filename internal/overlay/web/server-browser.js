@@ -195,5 +195,5 @@
   }
   const filesButton = document.createElement('button'); filesButton.id = 'server-files'; filesButton.textContent = 'Files'; filesButton.disabled = !workspace.hydrated;
   filesButton.onclick = () => workspace.browse({ mode: 'manage' });
-  document.getElementById('server-workspace').append(filesButton);
+  document.querySelector('#server-workspace .server-workspace-actions').append(filesButton);
 })();

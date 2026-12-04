@@ -86,6 +86,7 @@ done
         assert config['revision'] == 'config-0', config
         assert headers['Cross-Origin-Opener-Policy'] == 'same-origin'
         assert headers['Cross-Origin-Embedder-Policy'] == 'require-corp'
+        assert headers['Document-Isolation-Policy'] == 'isolate-and-require-corp'
         entry = '/orca/' + lock['version'] + '/'
         status, headers, body = request('/')
         assert status == 200

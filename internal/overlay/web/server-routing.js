@@ -19,14 +19,21 @@
   // Native file:///orca paths belong to the virtual filesystem. Only their HTTP
   // representation carries the mount; absolute same-origin URLs already mounted
   // must not gain it twice, including mounts which themselves start with /orca.
-  if (!prefix) return;
-  for (const name of ['wxwvResolve', 'wxwvUnresolve']) {
+  for (const name of ['wxwvResolve', 'wxwvUnresolve', 'wxwvHouseUrl']) {
     let implementation;
     Object.defineProperty(Module, name, { configurable: true,
       get: () => implementation,
       set(fn) {
         implementation = function (value) {
-          if (name === 'wxwvUnresolve') {
+          if (name === 'wxwvResolve') {
+            // Native LAN classification also recognizes localhost/the host's
+            // private IP. Already mounted app URLs must not tunnel to ourselves.
+            try {
+              const url = new URL(value);
+              if (url.origin === location.origin && ['/orca/', '/api/', '/host/'].some(path => url.pathname.startsWith(prefix + path))) return value;
+            } catch (_) { /* Native code handles file and non-URL values. */ }
+          }
+          if (prefix && name === 'wxwvUnresolve') {
             try {
               const url = new URL(value);
               if (url.origin === location.origin && url.pathname.startsWith(prefix + '/')) {
@@ -35,7 +42,19 @@
             } catch (_) { /* Native code handles non-URL values. */ }
           }
           const result = fn(value);
-          if (name === 'wxwvResolve') {
+          if (name === 'wxwvHouseUrl' && result) {
+            // Native LAN classification and bridge setup remain authoritative.
+            // Its successful URL uses location.href, so rebuild only its local
+            // representation inside the worker scope, even for the root shell.
+            try {
+              const source = new URL(value), resolved = new URL(result);
+              if (resolved.origin === location.origin && (source.protocol === 'http:' || source.protocol === 'https:')) {
+                const port = source.port || (source.protocol === 'https:' ? '443' : '80');
+                return location.origin + prefix + '/orca/__lan/' + encodeURIComponent(source.hostname) + '/' + port + source.pathname + source.search + source.hash;
+              }
+            } catch (_) { /* Preserve native failure and non-URL results. */ }
+          }
+          if (prefix && name === 'wxwvResolve') {
             try {
               const url = new URL(result);
               if (url.origin === location.origin && url.pathname.startsWith('/orca/') && !['/orca/', '/api/', '/host/'].some(path => url.pathname.startsWith(prefix + path))) {

@@ -15,6 +15,8 @@ for(const scenario of [
   const shell=scenario.visibleRoot?origin+'/':fixture.origin+scenario.visible;
   await page.goto(shell);await page.waitForFunction(()=>Module.prefixReady&&Module.serverWorkspace.hydrated);
   for(const path of ['/orca/','/orca/2.3.2-oto34s4','/orca/2.3.2-oto34']){const redirect=await fetch(fixture.origin+path+'?view=1');assert.equal(redirect.status,200);assert.equal(redirect.url,fixture.origin+entry+'?view=1')}
+  await page.evaluate(async()=>{_wxpage_wv_setup();await Module.wxwvReady});
+  assert.equal(await page.evaluate(()=>Module.wxwvResolve('http://127.0.0.1:7125/nested/path?x=1#view')),origin+scenario.prefix+'/orca/__lan/127.0.0.1/7125/nested/path?x=1#view');
   assert.equal(page.url(),shell);assert.equal(await page.evaluate(()=>ORCA_HOST_PREFIX),scenario.prefix);
   assert.equal(await page.evaluate(()=>Module.locateFile('orcaslicer.wasm')),scenario.prefix+entry+'orcaslicer.wasm');
   await page.evaluate(async()=>{localStorage.setItem('mounted-state','saved');Module.FS.mkdirTree('/home/web_user/.config');Module.FS.writeFile('/home/web_user/.config/mount','prefix');await Module.serverWorkspace.flush();await Module.serverWorkspace.upload([new File(['mesh'],'mounted.stl')])});

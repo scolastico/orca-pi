@@ -29,3 +29,26 @@ test('runtime metadata and native webviews use configured mount exactly once wit
   const foreign='https://host.evil'+prefix+resource;assert.equal(context.Module.wxwvResolve(foreign),foreign);assert.equal(context.Module.wxwvUnresolve(foreign),foreign);
  }
 });
+
+test('native LAN resolution uses the webview worker scope at root and every mounted or independent shell URL',()=>{
+ for(const prefix of ['', '/apps/orca','/orca','/orca/apps/orca','/__lan/apps'])for(const visible of ['/', '/entry/', prefix+'/orca/2.3.2-oto34s4/']){
+  const context=shell(prefix,visible);Object.assign(context,{URL,Request,Module:{},fetch:async()=>new Response('metadata')});
+  vm.runInContext(readFileSync('internal/overlay/web/server-routing.js','utf8'),context);
+  // Reproduce the pristine resolver's location-based construction and native
+  // LAN classification. The browser fixture exercises the actual native code.
+  context.Module.wxwvHouseUrl=value=>{
+   const source=new URL(value);if(!['127.0.0.1','printer.local','host'].includes(source.hostname))return null;
+   return new URL('__lan/'+encodeURIComponent(source.hostname)+'/'+(source.port||(source.protocol==='https:'?'443':'80'))+source.pathname+source.search+source.hash,new URL('./',context.location.href)).href;
+  };
+  context.Module.wxwvResolve=value=>context.Module.wxwvHouseUrl(value)||value;
+  for(const [input,suffix] of [['http://127.0.0.1:7125/nested/__lan/path?x=1#view','127.0.0.1/7125/nested/__lan/path?x=1#view'],['https://printer.local/status','printer.local/443/status']]){
+   const expected='https://host'+prefix+'/orca/__lan/'+suffix;
+   assert.equal(context.Module.wxwvHouseUrl(input),expected,`${prefix} at ${visible}`);
+   assert.equal(context.Module.wxwvResolve(input),expected,`${prefix} at ${visible}`);
+   assert.equal(context.Module.wxwvResolve(expected),expected,'already mounted LAN URL');
+  }
+  assert.equal(context.Module.wxwvResolve('https://public.example/status'),'https://public.example/status');
+  context.Module.wxwvHouseUrl=()=> 'https://host.evil/__lan/printer/80/';
+  assert.equal(context.Module.wxwvResolve('http://printer.local/'),'https://host.evil/__lan/printer/80/');
+ }
+});

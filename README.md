@@ -296,6 +296,14 @@ Known decoded program pins:
 | `orcaslicer.wasm` | 50,816,414 | `e88203ea7a929e25b5adc8875732c8fdd330dbc7def8387d963f20897ff9e0bc` |
 | `orcaslicer.js` | 1,783,851 | `5010f945e4ff4221ef11cc892440411c8ca7238b51b8b7e2349462cf7b537068` |
 
+Upstream replaced two locked objects on 2026-12-16: `orca/wxwebview-sw.js` and
+`orca/resources/web/guide/22/22.js`. A fresh download of them no longer matches the
+lock, so the image build copies their locked bytes from the last image built before
+that change (pinned by digest in the `Dockerfile`), and acquisition verifies them
+like every other object. For a local acquisition, copy the two files from that image
+(`/opt/orca/artifacts/...`) into `artifacts/` first. Recording a new lock makes these
+copies fail verification: remove them from the `Dockerfile` in the same change.
+
 Maintainers can explicitly regenerate the lock with
 `python3 scripts/acquire.py --record-lock --dest artifacts`. This still validates
 published sizes, hash prefixes, and research pins; it does not permit mismatches.

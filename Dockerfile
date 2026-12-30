@@ -11,11 +11,20 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w" -o /out/orca-host ./cmd/orca-host
 
+# The last image that was built while upstream still served every locked object. Upstream replaced two of
+# them on 2026-12-16 (its URLs outside the version directory are mutable), so a fresh download no longer
+# matches upstream.lock.json. Their locked bytes are taken from this image instead; acquire.py below reuses
+# existing files and verifies every object, these two included, against the lock's full SHA-256.
+# A new lock makes these two copies fail that verification: remove them here together with recording it.
+FROM --platform=$BUILDPLATFORM ghcr.io/scolastico/orca-pi@sha256:2987a914dff8d701c233c4ba03e543f584e76c3f4efdf4e269aa28a914933bef AS locked
+
 FROM --platform=$BUILDPLATFORM alpine:3.22 AS upstream
 RUN apk add --no-cache ca-certificates curl python3
 WORKDIR /src
 COPY scripts/acquire.py ./scripts/acquire.py
 COPY upstream.lock.json ./upstream.lock.json
+COPY --from=locked /opt/orca/artifacts/orca/wxwebview-sw.js /artifacts/orca/wxwebview-sw.js
+COPY --from=locked /opt/orca/artifacts/orca/resources/web/guide/22/22.js /artifacts/orca/resources/web/guide/22/22.js
 RUN python3 scripts/acquire.py --lock upstream.lock.json --dest /artifacts
 
 FROM --platform=$BUILDPLATFORM alpine:3.22 AS printer-link

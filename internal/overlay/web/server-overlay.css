@@ -37,7 +37,7 @@
 .server-browser-content { min-height:0; flex:1; overflow:auto; padding:0 24px; scrollbar-gutter:stable; }
 .server-editor:not(:empty) { padding:16px 0; }
 .server-file-list { min-width:0; }
-.server-file-row { display:grid; grid-template-columns:minmax(0,1fr) 135px 108px; gap:12px; align-items:center; padding:12px 0; border-bottom:1px solid #e4e9ec; min-width:0; }
+.server-file-row { display:grid; grid-template-columns:minmax(0,1fr) 135px 144px; gap:12px; align-items:center; padding:12px 0; border-bottom:1px solid #e4e9ec; min-width:0; }
 .server-file-row:focus-within, .server-file-row:hover { background:#f6f9fa; }
 .server-entry-label { display:block; min-width:0; }
 .server-entry-label.server-selectable { display:grid; grid-template-columns:20px minmax(0,1fr); gap:4px 8px; align-items:start; cursor:pointer; }
@@ -48,7 +48,12 @@
 .server-entry-meta { color:#6b7b87; overflow-wrap:anywhere; font-size:12px; }
 .server-duplicate { display:block; color:#886223; font-size:12px; margin-top:4px; }
 .server-selectable .server-duplicate { grid-column:2; }
-.server-row-actions { display:flex; justify-content:flex-end; gap:4px; }
+.server-row-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:4px; }
+.server-bulk { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:0 24px 12px; flex:none; }
+.server-bulk[hidden] { display:none; }
+.server-bulk-count { margin-right:auto; color:#4c5d69; }
+[data-server-control] [data-action=multi][aria-pressed=true] { background:#e3f1f1; border-color:#23787c; }
+[data-server-control] [data-action=bulk-delete]:not(:disabled) { color:#a7463e; }
 [data-server-control] .server-row-actions button { padding:2px; width:32px; min-height:32px; font-size:19px; border-color:transparent; background:transparent; }
 [data-server-control] .server-row-actions button:last-child { color:#a7463e; }
 .server-empty { color:#6b7b87; text-align:center; padding:28px 12px; margin:0; }
@@ -65,11 +70,11 @@
  [data-server-control] header { padding:14px 14px 10px; }
  [data-server-control] h2 { font-size:20px; }
  [data-server-control] nav { padding:0 14px 8px; max-height:80px; overflow:auto; }
- .server-browser-toolbar { padding:0 14px 10px; }
+ .server-browser-toolbar, .server-bulk { padding:0 14px 10px; }
  .server-new-folder { padding:0 14px 12px; }
  .server-new-folder label { flex-basis:100%; }
  .server-browser-content { padding:0 14px; }
- .server-file-row { grid-template-columns:minmax(0,1fr) 104px; column-gap:8px; row-gap:4px; }
+ .server-file-row { grid-template-columns:minmax(0,1fr) 72px; column-gap:8px; row-gap:4px; }
  .server-entry-meta { grid-row:2; grid-column:1; }
  .server-row-actions { grid-column:2; grid-row:1 / span 2; }
  .server-staged label { grid-template-columns:minmax(0,1fr); gap:4px; }

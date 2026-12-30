@@ -364,8 +364,10 @@ unsaved work: wait for **Saved on server** before closing.
 
 Native `input[type=file]` requests open **Server files**, honoring `accept`,
 `multiple` and cancellation. The browser has breadcrumbs, **Up**, folders, file
-selection, **Upload**, **Create folder**, **Rename**, **Move** and confirmed
-**Delete** actions. **Move** opens a destination folder browser. Nonempty folder
+selection, **Upload**, **Create folder**, **Download** (files only), **Rename**,
+**Move** and confirmed **Delete** actions. **Download** saves the stored bytes
+under the file's display name on the browser's device and changes nothing on the
+server. **Move** opens a destination folder browser. Nonempty folder
 deletions explain that children must be moved or deleted first. Duplicate legacy
 display names show their opaque IDs. Errors remain visible; **Refresh** obtains a
 new workspace revision after another device changes the listing. Every successful
@@ -375,6 +377,13 @@ The persistent **Files** button beside **Saved on server** opens the same browse
 for management, independently of native Import/Open. Its local **Upload** picker
 bypasses native-input interception. Management uploads remain on the server and
 never trigger native Import. Choose filenames in the staged batch before committing.
+**Select multiple** (management only) replaces the row actions with checkboxes for
+the files and folders of the current folder; **Select all**, **Move selected** and
+confirmed **Delete selected** act on the marked entries. A batch changes one entry
+after the other, files before folders when deleting, and looks each entry up again
+before its change. The first refusal stops the batch: the error says how many
+entries were done, and the folder is listed as it is then. Opening another folder
+clears the marks.
 
 Drops retain original File objects synchronously, then open the browser to choose
 a destination and edit each filename. **Upload and open** commits the full batch

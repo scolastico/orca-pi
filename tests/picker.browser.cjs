@@ -264,3 +264,58 @@ test('superseded project fetch cannot feed an old input or delay the next native
  await p.waitForFunction(()=>opened.length===1);assert.deepEqual(await p.evaluate(()=>opened),['.server/'+z.id+'/'+z.name]);assert.equal(new URL(p.url()).hash,'#project='+z.id);
  }finally{release?.();await b.close();await fixture.close()}
 });
+
+test('Files management downloads a file and moves or deletes several selected entries at once',async()=>{
+ const fixture=await startHost(),origin=fixture.origin,b=await launch();
+ try{
+ const context=await localContext(b,origin),p=await context.newPage();
+ await p.route('**/orcaslicer.js',async route=>{await p.evaluate(()=>{Module.noInitialRun=true;Module.onRuntimeInitialized=()=>{Module.testReady=true}});await route.continue()});
+ await p.goto(origin+'/');await p.waitForFunction(()=>Module.testReady);
+ const form=new FormData();for(const name of ['a.gcode','b.gcode','c.gcode'])form.append('files',new File(['bytes of '+name],name));
+ assert.equal((await fetch(origin+'/api/v1/files',{method:'POST',body:form})).status,201);
+ const listed=async()=>(await (await fetch(origin+'/api/v1/files')).json()).files;
+ await p.getByRole('button',{name:'Files',exact:true}).click();
+ const dialog=p.getByRole('dialog',{name:'Server files'});await dialog.waitFor();
+ await dialog.getByLabel('Folder name',{exact:true}).fill('Done');await dialog.getByRole('button',{name:'Create folder',exact:true}).click();
+ await dialog.getByRole('button',{name:'Folder Done',exact:true}).waitFor();
+ // download: the browser receives the stored bytes under the file's name, and nothing changes on the server
+ const downloading=p.waitForEvent('download');await dialog.getByRole('button',{name:'Download b.gcode',exact:true}).click();
+ const download=await downloading;assert.equal(download.suggestedFilename(),'b.gcode');
+ const chunks=[];for await(const chunk of await download.createReadStream())chunks.push(chunk);
+ assert.equal(Buffer.concat(chunks).toString(),'bytes of b.gcode');assert.equal((await listed()).length,3);
+ assert.equal(await dialog.getByRole('button',{name:'Download Done',exact:true}).count(),0,'folders offer no download');
+ // without select mode there are no checkboxes and no bulk actions
+ assert.equal(await dialog.getByRole('checkbox').count(),0);assert.equal(await dialog.getByRole('button',{name:'Move selected',exact:true}).isVisible(),false);
+ await dialog.getByRole('button',{name:'Select multiple',exact:true}).click();
+ await dialog.getByRole('checkbox',{name:'Select a.gcode',exact:true}).waitFor();
+ assert.equal(await dialog.getByRole('button',{name:'Move selected',exact:true}).isDisabled(),true);
+ assert.equal(await dialog.getByRole('button',{name:'Delete selected',exact:true}).isDisabled(),true);
+ await dialog.getByRole('checkbox',{name:'Select a.gcode',exact:true}).check();await dialog.getByRole('checkbox',{name:'Select c.gcode',exact:true}).check();
+ await dialog.getByText('2 selected',{exact:true}).waitFor();
+ await dialog.getByRole('button',{name:'Move selected',exact:true}).click();
+ const destination=p.getByRole('dialog',{name:'Choose destination folder'});await destination.getByRole('button',{name:'Folder Done',exact:true}).click();
+ await destination.getByRole('button',{name:'Move here',exact:true}).click();await destination.waitFor({state:'detached'});
+ await dialog.getByText('0 selected',{exact:true}).waitFor();
+ let files=await listed();const folder=files.find(file=>file.name==='a.gcode').parentId;assert.notEqual(folder,'root');
+ assert.deepEqual(files.map(file=>[file.name,file.parentId]).sort(),[['a.gcode',folder],['b.gcode','root'],['c.gcode',folder]]);
+ assert.equal(await dialog.getByRole('checkbox',{name:'Select a.gcode',exact:true}).count(),0,'moved files left this folder');
+ // a refused confirmation deletes nothing
+ await dialog.getByRole('button',{name:'Folder Done',exact:true}).click();await dialog.getByRole('checkbox',{name:'Select a.gcode',exact:true}).waitFor();
+ await dialog.getByRole('button',{name:'Select all',exact:true}).click();await dialog.getByText('2 selected',{exact:true}).waitFor();
+ const rejected=p.waitForEvent('dialog').then(d=>{assert.match(d.message(),/2 items/);return d.dismiss()});await dialog.getByRole('button',{name:'Delete selected',exact:true}).click({noWaitAfter:true});await rejected;
+ assert.equal((await listed()).length,3);
+ const confirmed=p.waitForEvent('dialog').then(d=>d.accept());await dialog.getByRole('button',{name:'Delete selected',exact:true}).click({noWaitAfter:true});await confirmed;
+ await dialog.getByText('No files in this folder.',{exact:true}).waitFor();
+ files=await listed();assert.deepEqual(files.map(file=>file.name),['b.gcode']);
+ // a folder and a file together; a folder that is not empty stops the batch and says how far it got
+ await dialog.getByRole('button',{name:'Home',exact:true}).click();await dialog.getByRole('checkbox',{name:'Select Done',exact:true}).waitFor();
+ await p.evaluate(async()=>{const w=Module.serverWorkspace;const view=await w.folder();const done=view.folders.find(folder=>folder.name==='Done');await w.mutate('folders',null,{parentId:done.id,name:'Inner'},view.etag)});
+ await dialog.getByRole('button',{name:'Select all',exact:true}).click();await dialog.getByText('2 selected',{exact:true}).waitFor();
+ const partial=p.waitForEvent('dialog').then(d=>d.accept());await dialog.getByRole('button',{name:'Delete selected',exact:true}).click({noWaitAfter:true});await partial;
+ await dialog.getByRole('alert').filter({hasText:/Deleted 1 of 2/}).waitFor();
+ assert.equal((await listed()).length,0);await dialog.getByRole('checkbox',{name:'Select Done',exact:true}).waitFor();
+ await dialog.getByRole('button',{name:'Stop selecting',exact:true}).click();
+ await dialog.getByRole('button',{name:'Delete Done',exact:true}).waitFor();assert.equal(await dialog.getByRole('checkbox').count(),0);
+ await dialog.getByRole('button',{name:'Close',exact:true}).click();
+ }finally{await b.close();await fixture.close()}
+});

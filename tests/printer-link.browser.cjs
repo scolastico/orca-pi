@@ -69,6 +69,14 @@ test('pristine native helper and webview route control, TCP, HTTP, WebSockets an
   const status=await frame.locator('body').evaluate(()=>fetch('/missing').then(r=>r.status));assert.equal(status,404);
   const failure=await frame.locator('body').evaluate(async()=>{const r=await fetch('/disconnect');return {status:r.status,body:await r.text()}});
   assert.equal(failure.status,502);assert.match(failure.body,/printer did not answer/i);
+  // A file upload is one request with a large body. The worker sends it in pieces (a proxy in front of the
+  // host may refuse one large message); the printer must receive the same bytes in the same order.
+  const upload=await frame.locator('body').evaluate(async()=>{
+   const body=new Uint8Array(6*1024*1024+321);for(let i=0;i<body.length;i++)body[i]=(i*31+(i>>>11))&255;
+   const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',body))].map(b=>b.toString(16).padStart(2,'0')).join('');
+   const r=await fetch('/received',{method:'POST',body});return {status:r.status,sent:body.length,digest,...await r.json()};
+  });
+  assert.equal(upload.status,200);assert.equal(upload.bytes,upload.sent);assert.equal(upload.sha256,upload.digest);
   assert.deepEqual(errors,[]);
   assert.ok(sockets.every(url=>url.startsWith(bridge)),JSON.stringify(sockets));
   await context.close();

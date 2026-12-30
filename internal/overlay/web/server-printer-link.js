@@ -27,5 +27,13 @@
       } catch (_) { /* Let the browser report malformed socket addresses. */ }
       super(destination, ...protocols);
     }
+    // Same rule as in the webview worker (server-worker.js): a ?to= tunnel is a byte stream, and a proxy in
+    // front of this host may refuse one large message, so large sends go out in pieces.
+    send(data) {
+      const url = new URL(this.url), PIECE = 256 * 1024;
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
+      if (!bytes || bytes.length <= PIECE || url.origin + url.pathname !== bridge.origin + bridge.pathname || !url.searchParams.has('to')) return super.send(data);
+      for (let at = 0; at < bytes.length; at += PIECE) super.send(bytes.subarray(at, at + PIECE));
+    }
   };
 })();

@@ -159,3 +159,34 @@ func TestProxyPreservesExternalOriginWhenHostIsRewritten(t *testing.T) {
 		}
 	}
 }
+
+// Some reverse proxies (Traefik) announce a WebSocket handshake as "ws" or "wss" in
+// X-Forwarded-Proto. That is the page's http or https, and the Origin is still checked against it.
+func TestProxyAnnouncingWebSocketSchemeKeepsOriginCheck(t *testing.T) {
+	b, err := startCommand(child(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, c := range []struct {
+		forwarded, origin string
+		code              int
+	}{
+		{"wss", "https://slicer.example", 426},
+		{"ws", "http://slicer.example", 426},
+		{"WSS", "https://slicer.example", 426},
+		{"wss", "http://slicer.example", 403},
+		{"ws", "https://slicer.example", 403},
+		{"wss", "https://foreign.example", 403},
+	} {
+		r := httptest.NewRequest("GET", "http://internal:8080/api/v1/printer-link", nil)
+		r.Header.Set("Origin", c.origin)
+		r.Header.Set("X-Forwarded-Host", "slicer.example")
+		r.Header.Set("X-Forwarded-Proto", c.forwarded)
+		w := httptest.NewRecorder()
+		b.ServeHTTP(w, r)
+		if w.Code != c.code {
+			t.Fatalf("X-Forwarded-Proto %s with origin %s: %d, want %d", c.forwarded, c.origin, w.Code, c.code)
+		}
+	}
+}

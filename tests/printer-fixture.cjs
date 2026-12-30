@@ -5,10 +5,13 @@ const {once}=require('node:events');
 // Read-only Moonraker/Mainsail-like fixture. No printer action endpoints exist.
 const source=`
 import http from 'node:http';
+import {createHash} from 'node:crypto';
 import {wsAccept} from './printer-link/upstream/bambu-home/ws.mjs';
 const sockets=new Set();
 const server=http.createServer((req,res)=>{
  if(req.url==='/disconnect'){req.socket.destroy();return}
+ // answers what arrived, so a test can tell that a large request body came through complete and in order
+ if(req.url==='/received'&&req.method==='POST'){const hash=createHash('sha256');let bytes=0;req.on('data',d=>{bytes+=d.length;hash.update(d)});req.on('end',()=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({bytes,sha256:hash.digest('hex')}))});return}
  if(req.url==='/server/info'){res.setHeader('content-type','application/json');return res.end(JSON.stringify({result:{moonraker_version:'fixture-v1',klippy_state:'ready'}}))}
  if(req.url==='/assets/app.js'){
   res.setHeader('content-type','text/javascript');return res.end(\`fetch('/server/info').then(r=>r.json()).then(j=>document.querySelector('#http').textContent=j.result.moonraker_version);

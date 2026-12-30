@@ -153,13 +153,19 @@ func (b *Bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Browsers cannot set forwarded headers on a WebSocket handshake. A proxy
 	// which rewrites Host must overwrite X-Forwarded-Host with the original host,
 	// and X-Forwarded-Proto with the external scheme (never append client values).
+	// For a WebSocket handshake some proxies (Traefik) write that scheme as "wss" or
+	// "ws"; the page, and so its Origin, is https or http.
 	origin, err := url.Parse(r.Header.Get("Origin"))
 	host := r.Host
 	if forwarded := r.Header.Get("X-Forwarded-Host"); forwarded != "" {
 		host = forwarded
 	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	switch strings.ToLower(r.Header.Get("X-Forwarded-Proto")) {
+	case "https", "wss":
+		scheme = "https"
+	}
+	if r.TLS != nil {
 		scheme = "https"
 	}
 	if err != nil || origin.Scheme != scheme || origin.Host != host || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.Fragment != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {

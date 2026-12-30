@@ -167,6 +167,14 @@ this image publishes no shelf port, so ordinary NAT alone does not provide that
 return route. Host networking changes that exposure and is not the Compose
 default. No real printer, print job, camera, heating or movement was validated.
 
+Behind a reverse proxy, two things are handled for it. `X-Forwarded-Proto` may
+name the WebSocket scheme (`wss`/`ws`, as Traefik writes it for an upgrade): it
+counts as `https`/`http` for the origin check. And a proxy may close a socket on
+one large message (Home Assistant's panel proxy above 4 MiB): the overlay sends
+anything above 256 KiB into a `?to=` tunnel in pieces, which a byte stream
+allows. Both failures show in the page as "The printer did not answer". The
+control socket's binary messages (Bambu file transfer) are not split.
+
 WebSocket upgrades require an exact same-origin browser `Origin`; missing/null
 and cross-origin requests are refused. A proxy must preserve `Host` or overwrite
 `X-Forwarded-Host` with the original host, overwrite `X-Forwarded-Proto` with the

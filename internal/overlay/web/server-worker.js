@@ -11,6 +11,19 @@
   self.addEventListener('message', event => {
     if (typeof event.data?.wxwvLanBridge === 'string') event.data.wxwvLanBridge = bridge.href;
   });
+  // A request to the printer leaves as one WebSocket message, a file upload included. A reverse proxy in
+  // front of this host may close a socket on a large message (Home Assistant's panel proxy above 4 MiB),
+  // which the page reports as "The printer did not answer". A ?to= tunnel is a plain byte stream, so large
+  // sends go out in pieces; the control socket's messages have a meaning of their own and stay whole.
+  const Native = self.WebSocket, PIECE = 256 * 1024;
+  if (Native) self.WebSocket = class extends Native {
+    send(data) {
+      const url = new URL(this.url);
+      const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : null;
+      if (!bytes || bytes.length <= PIECE || url.origin + url.pathname !== bridge.origin + bridge.pathname || !url.searchParams.has('to')) return super.send(data);
+      for (let at = 0; at < bytes.length; at += PIECE) super.send(bytes.subarray(at, at + PIECE));
+    }
+  };
   const open = caches.open.bind(caches), sessions = new Map();
   caches.open = function (name) {
     if (name !== 'wxwv-lan') return open(name);

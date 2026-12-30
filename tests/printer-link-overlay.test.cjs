@@ -13,3 +13,15 @@ test('host bridge selects ws/wss with root, versioned and stripped proxy prefixe
   assert.equal(opened[2][0],'wss://unrelated.example/socket');assert.equal(context.WebSocket.OPEN,1);
  }
 });
+
+test('page sockets to a tunnel send a large body in pieces; the control socket and foreign sockets send it whole',()=>{
+ const sent=[];class WebSocket{constructor(url){this.url=String(url)}send(data){sent.push([this.url,data])}}
+ const context={Module:{},WebSocket,URL,URLSearchParams,Uint8Array,ArrayBuffer,ORCA_HOST_PREFIX:'/mounted',location:{origin:'https://slicer.example',href:'https://slicer.example/mounted/',search:''}};context.window=context;
+ vm.createContext(context);vm.runInContext(readFileSync('internal/overlay/web/server-printer-link.js','utf8'),context);
+ const body=new Uint8Array(3*1024*1024+7);for(let i=0;i<body.length;i++)body[i]=i%253;
+ new context.WebSocket('ws://localhost:8770/?to=moonraker:7125').send(body);
+ assert.ok(sent.length>1);assert.ok(sent.every(([url,piece])=>url==='wss://slicer.example/mounted/api/v1/printer-link?to=moonraker%3A7125'&&piece.byteLength<=1024*1024));
+ assert.ok(Buffer.concat(sent.map(([,piece])=>Buffer.from(piece.buffer,piece.byteOffset,piece.byteLength))).equals(Buffer.from(body)));
+ sent.length=0;new context.WebSocket('ws://localhost:8770/').send(body);new context.WebSocket('wss://unrelated.example/socket?to=a:1').send(body);
+ assert.deepEqual(sent.map(([,data])=>data),[body,body]);
+});

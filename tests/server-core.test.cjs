@@ -353,3 +353,22 @@ test('project cancellation preserves a blocked model batch and completes an acti
  q.cancelProjects();assert.equal(active.current(),false);await q.enqueue([{name:'mesh.stl'}],{committed:true});
  active.complete();active.complete();q.pump();assert.equal(q.claim('.stl',true).files[0].name,'mesh.stl');
 });
+
+test('a draft packs a backup folder into one body and unpacks the same files; damaged or escaping bodies are refused',()=>{
+ const {packDraft,unpackDraft}=require('../internal/overlay/web/server-core.js');
+ const files=[{path:'.3mf',bytes:new Uint8Array([1,2,3])},{path:'3D/Objects/cube.stl_1.model',bytes:new Uint8Array(70000).map((_,i)=>i%251)},{path:'lock.txt',bytes:new Uint8Array(0)},{path:'Metadata/ünï.config',bytes:new TextEncoder().encode('{}')}];
+ const packed=packDraft(files);const back=unpackDraft(packed);
+ assert.deepEqual(back.map(f=>f.path),files.map(f=>f.path));
+ for(const [i,file] of files.entries())assert.ok(Buffer.from(back[i].bytes).equals(Buffer.from(file.bytes)),file.path);
+ assert.deepEqual(unpackDraft(packDraft([])),[]);
+ // unpacking a view into a larger buffer reads only its own bytes
+ const padded=new Uint8Array(packed.length+9);padded.set(packed,5);assert.equal(unpackDraft(padded.subarray(5,5+packed.length)).length,4);
+ for(const path of ['','/etc/passwd','../x','a/../b','a//b','a/./b','a\\b','a/'])assert.throws(()=>packDraft([{path,bytes:new Uint8Array(1)}]),/Invalid draft path/,path);
+ const body=(header,rest=[])=>{const h=new TextEncoder().encode(typeof header==='string'?header:JSON.stringify(header));const out=new Uint8Array(4+h.length+rest.length);new DataView(out.buffer).setUint32(0,h.length,true);out.set(h,4);out.set(rest,4+h.length);return out};
+ const bad=[new Uint8Array(0),new Uint8Array([9,9,9,9,1]),body('not json'),body({version:2,files:[]}),body({version:1}),
+  body({version:1,files:[{path:'../escape',size:1}]},[1]),body({version:1,files:[{path:'/abs',size:1}]},[1]),
+  body({version:1,files:[{path:'a',size:2}]},[1]),body({version:1,files:[{path:'a',size:1}]},[1,2]),body({version:1,files:[{path:'a',size:-1}]}),
+  body({version:1,files:[{path:'a',size:1},{path:'a',size:1}]},[1,2]),body({version:1,files:[{path:'a',size:1.5}]},[1,2]),packed.subarray(0,packed.length-1)];
+ for(const [i,value] of bad.entries())assert.throws(()=>unpackDraft(value),/Invalid draft/,'case '+i);
+ assert.throws(()=>unpackDraft('text'),/Invalid draft/);
+});

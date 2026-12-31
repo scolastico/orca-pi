@@ -152,10 +152,51 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		default:
 			methodError(w, "GET, HEAD, PUT")
 		}
+	case strings.HasPrefix(p, "/api/v1/drafts/"):
+		s.draft(w, r, strings.TrimPrefix(p, "/api/v1/drafts/"))
 	case strings.HasPrefix(p, "/api/v1/files/"):
 		s.manageEntry(w, r, strings.TrimPrefix(p, "/api/v1/files/"), false)
 	default:
 		writeError(w, store.ErrNotFound)
+	}
+}
+
+// draft serves the automatic copy of a project that was never saved. It is
+// addressed by the id its tab chose and appears in no listing.
+func (s *server) draft(w http.ResponseWriter, r *http.Request, id string) {
+	switch r.Method {
+	case "GET", "HEAD":
+		content, size, err := s.store.Draft(id)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		defer content.Close()
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		if r.Method == "GET" {
+			_, _ = io.Copy(w, content)
+		}
+	case "PUT":
+		contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || contentType != "application/octet-stream" {
+			writeError(w, store.ErrInvalidPath)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, s.maxBytes)
+		if err := s.store.PutDraft(id, r.Body, s.maxBytes); err != nil {
+			writeError(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	case "DELETE":
+		if err := s.store.DeleteDraft(id); err != nil {
+			writeError(w, err)
+			return
+		}
+		w.WriteHeader(204)
+	default:
+		methodError(w, "GET, HEAD, PUT, DELETE")
 	}
 }
 func extension(name string) string {

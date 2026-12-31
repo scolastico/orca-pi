@@ -598,10 +598,42 @@ content blobs are retained until a separate, future garbage collector exists.
   returns `412`; clients must preserve pending work and reload, never fall back to
   creating a replacement file automatically.
 
+- `GET|PUT|DELETE /api/v1/drafts/{id}`: the automatic copy of a project that was
+  never saved (next section). `id` is `d_` and 32 lowercase hex digits, chosen by
+  the browser tab. `PUT` takes raw `application/octet-stream` up to the body limit
+  and replaces the draft as a whole (`204`); `GET` returns it (`404` when there is
+  none); `DELETE` answers `204` whether or not it existed. A draft is not a
+  workspace file: no list or folder view contains it, and no ETag covers it.
+  Another id shape is `400`.
+
 Errors have `{"error":{"code":"...","message":"..."}}`. Codes/statuses:
 `invalid_path`/400, `not_found`/404, `name_conflict`/409,
 `folder_not_empty`/409, `conflict`/412, `too_large`/413,
 `storage_error`/500. Unsupported methods return 405 with `Allow`.
+
+### Drafts of unsaved projects
+
+A project that was never saved survives a reload of the page. OrcaSlicer backs
+an edited project up by itself, every 10 s into a folder under
+`/tmp/orcaslicer_model/`, and asks at start whether to restore a backup it finds
+("Previously unsaved items have been detected"). In the browser that folder is
+memory and is gone with the page. The overlay (`server-draft.js`) therefore:
+
+- copies that folder to the server as one draft whenever the program has
+  finished a new backup of an edited project without server identity (checked
+  every 15 s), and puts `#draft=<id>` into the page address;
+- on a page load with `#draft=<id>`, puts the folder back where the program's
+  own setting (`last_backup_path`) expects it, before the program starts. The
+  program then asks its restore question; Yes loads the project, and the same
+  draft goes on;
+- deletes the draft and removes the link when the project is saved (it then has
+  `#project=<id>`, and a reload opens the saved file) or emptied.
+
+Drafts are stored in `drafts/` of the data directory, outside the manifest. The
+file browser, the native pickers and the project list never show them. One that
+is no longer written is removed 30 days after its last write, when the host
+starts. A project that has a server identity is not drafted: edits made after
+its last save are lost on a reload, as before.
 
 ### Browser folder and file management
 

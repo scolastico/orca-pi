@@ -37,7 +37,7 @@ func TestHostShellAndPristinePassThrough(t *testing.T) {
 	if requested != artifacts.Entry+"files.js" {
 		t.Fatalf("worker label alias: %s", requested)
 	}
-	for _, p := range []string{"/host/server-overlay.js", "/host/server-core.js", "/host/server-files.js", "/host/server-overlay.css"} {
+	for _, p := range []string{"/host/server-overlay.js", "/host/server-core.js", "/host/server-files.js", "/host/server-draft.js", "/host/server-overlay.css"} {
 		r := httptest.NewRecorder()
 		h.ServeHTTP(r, httptest.NewRequest("GET", p, nil))
 		if r.Code != 200 || r.Body.Len() == 0 || r.Header().Get("Cache-Control") != "no-store" {

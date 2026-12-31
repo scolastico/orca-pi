@@ -400,7 +400,42 @@
       this.queue.shift(); this.blocked = false; this.pump();
     }
   }
-  const api = { Workspace, ImportQueue, memoryStorage, matchesAccept };
+  // A draft is the program's own backup folder of an unsaved project as one body:
+  // a 4-byte little-endian header length, a JSON header naming every file and its
+  // size, then the files' bytes in that order.
+  function draftPath(path) {
+    return typeof path === 'string' && path !== '' && !path.includes('\\') && path.split('/').every(part => part !== '' && part !== '.' && part !== '..');
+  }
+  function packDraft(files) {
+    for (const file of files) if (!draftPath(file.path)) throw new Error('Invalid draft path');
+    const header = new TextEncoder().encode(JSON.stringify({ version: 1, files: files.map(file => ({ path: file.path, size: file.bytes.length })) }));
+    const packed = new Uint8Array(4 + header.length + files.reduce((sum, file) => sum + file.bytes.length, 0));
+    new DataView(packed.buffer).setUint32(0, header.length, true);
+    packed.set(header, 4);
+    let at = 4 + header.length;
+    for (const file of files) { packed.set(file.bytes, at); at += file.bytes.length; }
+    return packed;
+  }
+  function unpackDraft(packed) {
+    const invalid = () => new Error('Invalid draft');
+    if (!(packed instanceof Uint8Array) || packed.length < 4) throw invalid();
+    const length = new DataView(packed.buffer, packed.byteOffset, 4).getUint32(0, true);
+    if (length > packed.length - 4) throw invalid();
+    let header;
+    try { header = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(packed.subarray(4, 4 + length))); } catch (_) { throw invalid(); }
+    if (!header || header.version !== 1 || !Array.isArray(header.files)) throw invalid();
+    let at = 4 + length;
+    const seen = new Set(), files = [];
+    for (const file of header.files) {
+      if (!file || !draftPath(file.path) || seen.has(file.path) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > packed.length - at) throw invalid();
+      seen.add(file.path);
+      files.push({ path: file.path, bytes: packed.slice(at, at + file.size) });
+      at += file.size;
+    }
+    if (at !== packed.length) throw invalid();
+    return files;
+  }
+  const api = { Workspace, ImportQueue, memoryStorage, matchesAccept, packDraft, unpackDraft };
   root.OrcaServerCore = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

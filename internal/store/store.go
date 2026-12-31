@@ -71,6 +71,9 @@ func Open(directory string) (*Store, error) {
 	if err != nil {
 		return fail(err)
 	}
+	if err = s.pruneDrafts(time.Now()); err != nil {
+		return fail(err)
+	}
 	body, err := root.ReadFile("manifest.json")
 	if errors.Is(err, os.ErrNotExist) {
 		s.state = state{Version: 2, Config: Snapshot{Revision: "config-0"}, Files: map[string]File{}, Folders: map[string]Folder{}}

@@ -13,6 +13,23 @@
   const endpoints = ['ws://localhost:8770/', configured].filter(Boolean).map(value => {
     try { const url = new URL(value, location.href); return url.origin + url.pathname; } catch (_) { return ''; }
   });
+  // The pinned runtime opens the slicer's own printer sockets (upload and print) while window.WebSocket is
+  // swapped for its tunnel socket, and from inside that it asks the helper line to open when the helper is not
+  // linked yet. The helper line then opens through the tunnel class too, which asks again: the recursion ends
+  // in a stack overflow and the printer connection is refused. It only worked after a web view (Device tab) had
+  // linked the helper. Let the asking happen after the printer socket is made, with the page's own WebSocket.
+  const preRun = Module.preRun = [].concat(Module.preRun || []);
+  preRun.push(function () {
+    const helper = typeof B3DHelper === 'undefined' ? null : B3DHelper;
+    if (!helper || typeof helper.reaching !== 'function') return;
+    const reaching = helper.reaching;
+    let waiting = false;
+    helper.reaching = function () {
+      if (waiting) return;
+      waiting = true;
+      setTimeout(() => { waiting = false; reaching.call(helper); }, 0);
+    };
+  });
   const Native = window.WebSocket;
   window.WebSocket = class extends Native {
     constructor(value, ...protocols) {

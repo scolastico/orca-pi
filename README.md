@@ -748,6 +748,7 @@ python3 scripts/acquire_helper.py
 go test -race ./internal/printerlink ./internal/httpapi ./internal/overlay
 npm run test:printer-link
 node --test tests/printer-link.browser.cjs
+node --test tests/printer-link-cold.browser.cjs
 ORCA_BASE_PATH=/mounted node --test tests/printer-link.browser.cjs
 ORCA_BASE_PATH=/orca/apps/orca ORCA_PATH_PREFIX=/orca/apps/orca ORCA_PROXY_PRESERVE=1 node --test tests/printer-link.browser.cjs
 node --test --test-concurrency=1 tests/path-prefix.browser.cjs

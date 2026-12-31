@@ -25,3 +25,17 @@ test('page sockets to a tunnel send a large body in pieces; the control socket a
  sent.length=0;new context.WebSocket('ws://localhost:8770/').send(body);new context.WebSocket('wss://unrelated.example/socket?to=a:1').send(body);
  assert.deepEqual(sent.map(([,data])=>data),[body,body]);
 });
+
+test('asking for the helper is put off until the printer socket exists, once per turn',()=>{
+ // The pinned runtime calls B3DHelper.reaching() while it constructs a printer socket with window.WebSocket
+ // swapped for its tunnel class. Opening the helper line right there goes through the tunnel and recurses.
+ const timers=[];let asked=0;
+ const context={Module:{preRun:[()=>{}]},WebSocket:class{},URL,URLSearchParams,ORCA_HOST_PREFIX:'',location:{origin:'http://localhost:8080',href:'http://localhost:8080/',search:''},setTimeout:fn=>timers.push(fn)};
+ context.window=context;context.B3DHelper={reaching(){asked++}};
+ vm.createContext(context);vm.runInContext(readFileSync('internal/overlay/web/server-printer-link.js','utf8'),context);
+ assert.equal(context.Module.preRun.length,2);for(const run of context.Module.preRun)run();
+ context.B3DHelper.reaching();context.B3DHelper.reaching();
+ assert.equal(asked,0,'nothing opens inside the caller');assert.equal(timers.length,1);
+ timers.shift()();assert.equal(asked,1);
+ context.B3DHelper.reaching();assert.equal(timers.length,1);timers.shift()();assert.equal(asked,2);
+});
